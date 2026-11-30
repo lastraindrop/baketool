@@ -143,6 +143,8 @@ blender -b --factory-startup --python-exit-code 1 \
 
 源码目录全绿但解压包有任一项失败时不得放行；两项验证均为硬性门槛。报告中的测试总数以当次实际运行结果为准，不沿用历史数字。
 
+**自动化发布流程（2026-12-01 起）**：`.github/workflows/release.yml` 在推送 `v*` 标签（或手动填写已有 release tag）时构建 ZIP、运行官方 validate、解压后跑全套测试、校验报告，然后把 ZIP 附加到同名 GitHub Release。推送标签前仍应完成本清单的本地检查；CI 不替代人工烟测。
+
 ## 9. 发布说明
 
 对外发布说明至少应包含：
