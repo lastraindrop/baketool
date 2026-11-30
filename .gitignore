@@ -153,3 +153,6 @@ translation_clean_audit.json
 
 # Test artifacts
 test_report.json
+
+# Release candidates are built locally and uploaded to GitHub Releases
+dist/release-candidate/
