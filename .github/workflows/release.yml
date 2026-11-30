@@ -27,8 +27,10 @@ jobs:
 
       - name: Build release ZIP
         run: |
-          python automation/build_release_zip.py --output dist/release/baketool.zip
-          cd dist/release && sha256sum baketool.zip > SHA256SUMS.txt
+          VERSION="$(python -c "import tomllib;print(tomllib.load(open('blender_manifest.toml','rb'))['version'])")"
+          echo "RELEASE_ZIP=baketool-${VERSION}.zip" >> "$GITHUB_ENV"
+          python automation/build_release_zip.py --output "dist/release/baketool-${VERSION}.zip"
+          cd dist/release && sha256sum "baketool-${VERSION}.zip" > SHA256SUMS.txt
 
       - name: Download Blender 4.2
         run: |
@@ -41,12 +43,12 @@ jobs:
       - name: Validate extension manifest
         run: |
           "$BLENDER_BIN" --background --factory-startup \
-            --command extension validate dist/release/baketool.zip
+            --command extension validate "dist/release/$RELEASE_ZIP"
 
       - name: Test extracted package
         run: |
           mkdir -p extracted
-          python -m zipfile -e dist/release/baketool.zip extracted
+          python -m zipfile -e "dist/release/$RELEASE_ZIP" extracted
           "$BLENDER_BIN" --background --factory-startup --python-exit-code 1 \
             --python extracted/baketool/automation/cli_runner.py -- \
             --suite all --json "$GITHUB_WORKSPACE/package_report.json"
@@ -70,7 +72,7 @@ jobs:
         with:
           name: baketool-release
           path: |
-            dist/release/baketool.zip
+            dist/release/*.zip
             dist/release/SHA256SUMS.txt
             package_report.json
           if-no-files-found: error
@@ -82,4 +84,5 @@ jobs:
           TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.release_tag }}
         run: |
           gh release view "$TAG" >/dev/null
-          gh release upload "$TAG" dist/release/baketool.zip --clobber
+          gh release upload "$TAG" "dist/release/$RELEASE_ZIP" --clobber
+          gh release upload "$TAG" dist/release/SHA256SUMS.txt --clobber
