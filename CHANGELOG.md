@@ -39,6 +39,7 @@
 #### 验证 / Verification
 - 5 版本（3.3.21 / 3.6.23 / 4.2.14 / 4.5.3 / 5.0.1）：173 项测试 0 失败 0 错误；3.3.21 跳过 6 项、3.6.23 跳过 5 项（tomllib 与 tiled 像素检测的版本差异）。
 - 发布候选 69 文件：官方 `extension validate` 通过；解压后独立运行 173/173。
+- GitHub Actions `BakeNexus Tests` 12 版本矩阵 + verify + lint + style-check 全部通过；`BakeNexus Release` 在 `v1.0.0` 标签上构建同一 69 文件包、validate 通过、解压后 173/173，并发布 `baketool-1.0.0.zip` 与 `SHA256SUMS.txt`。
 - 隔离桌面实测：安装、禁用/启用、旧版预设加载、预览→取消→重试、像素、单图导出、保存并重开工程。
 
 ## 1.0.0 - 2026-09-11
