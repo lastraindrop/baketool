@@ -6,7 +6,7 @@ BakeNexus 是一个面向 Blender 的专业贴图烘焙插件套件。
 > [!CAUTION]
 > **严正申明与风险公示 (Project Disclaimer)**
 >
-> 1. **开发背景 (Development Context)**: 本项目目前由 **lastraindrop** 一人利用业余时间维护。代码逻辑大量依赖 **vibecode (AI 辅助开发)** 完成。虽然通过了 150+ 自动化测试，但 AI 生成的逻辑在极端边缘场景或复杂生产环境下可能存在不可预知的行为。/This project is currently maintained by **lastraindrop** in spare time. While 150+ automated tests pass, AI-generated code may have unpredictable behavior in edge cases.
+> 1. **开发背景 (Development Context)**: 本项目目前由 **lastraindrop** 一人利用业余时间维护。代码逻辑大量依赖 **vibecode (AI 辅助开发)** 完成。虽然通过了 170+ 自动化测试，但 AI 生成的逻辑在极端边缘场景或复杂生产环境下可能存在不可预知的行为。/This project is currently maintained by **lastraindrop** in spare time. While 170+ automated tests pass, AI-generated code may have unpredictable behavior in edge cases.
 >
 > 2. **稳定性状态 (Stability Status)**: BakeNexus 尚处于**早期验证阶段 (Experimental Prototype)**。它在"实验室环境"下表现良好，但严重缺乏大规模用户实战验证。/BakeNexus is in **early verification stage**. It performs well in lab environment but lacks large-scale production validation.
 >
@@ -32,7 +32,7 @@ BakeNexus 是一个面向 Blender 的专业贴图烘焙插件套件。
 - **自定义贴图 (Custom Maps)**: 按通道来源组装灰度或 RGBA 结果/Assemble grayscale or RGBA from channel sources
 - **节点烘焙 (Node Baking)**: 在节点编辑器中直接烘焙/Bake directly in Node Editor
 - **导出联动 (Export Integration)**: FBX、GLB、USD 导出/FBX, GLB, USD export
-- **崩溃恢复 (Crash Recovery)**: state_manager.py 记录未完成任务/Record incomplete tasks
+- **中断诊断 (Interrupted Bake Diagnostics)**: 记录本次进程的作业进度和最后错误；中断后请重新开始作业 / Records progress and the last error for the current Blender process; restart interrupted jobs from the beginning.
 - **自动化验证 (Automation)**: CLI 套件、跨版本验证/CLI suite, cross-version verification
 
 ## 版本与兼容性 /Version & Compatibility
@@ -88,6 +88,7 @@ BakeNexus 是一个面向 Blender 的专业贴图烘焙插件套件。
 
 - 多材质物体: `SPLIT_MATERIAL`/Multi-material: SPLIT_MATERIAL
 - UDIM 资产: `UDIM` 模式/UDIM assets: UDIM mode
+- 单个网格对象可直接烘焙和保存多个 UDIM tile；多对象 UDIM 作业和多 tile 后处理暂不支持。组合、UDIM、拆材质和动画任务不自动应用或导出模型。/A single mesh can bake and save multiple UDIM tiles; multi-object UDIM and multi-tile post-processing are unavailable. Combined, UDIM, split-material and animation jobs do not apply or export models automatically.
 
 ### 自定义贴图与打包 /Custom Maps & Packing
 
@@ -123,8 +124,8 @@ python automation/multi_version_test.py --list
 ### Headless 烘焙 /Headless Baking
 
 ```bash
-blender -b scene.blend -P automation/headless_bake.py -- --job "JobName"
-blender -b scene.blend -P automation/headless_bake.py -- --output "C:/baked"
+blender -b scene.blend --python-exit-code 1 -P automation/headless_bake.py -- --job "JobName"
+blender -b scene.blend --python-exit-code 1 -P automation/headless_bake.py -- --output "C:/baked"
 ```
 
 > 注意 /Note: `headless_bake.py` 会自动注册插件。需要在 .blend 中已有保存的 Job 配置。/Auto-registers plugin. Requires saved Job config in .blend.

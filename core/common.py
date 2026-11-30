@@ -446,10 +446,14 @@ class SceneSettingsContext:
             return self
 
         mapping = self.attr_map.get(self.category, {})
+        self.original = {
+            real_key: getattr(target, real_key)
+            for key in self.settings
+            if hasattr(target, (real_key := mapping.get(key, key)))
+        }
         for k, v in self.settings.items():
             real_key = mapping.get(k, k)
-            if hasattr(target, real_key):
-                self.original[real_key] = getattr(target, real_key)
+            if real_key in self.original:
                 # Skip empty strings for Enum properties to prevent "enum '' not found" errors
                 if v is not None and v != "":
                     try:

@@ -221,7 +221,7 @@ UDIM 流程的关键不在于“能不能烘”，而在于 tile 检测、命名
 4. 如对象列表发生变化，可使用刷新 UDIM 位置的功能重新同步。
 5. 在导出前确认输出文件名和 tile 匹配关系。
 
-当前版本会扫描对象活动 UV 中使用到的所有有效 UDIM tile，而不是只取出现最多的单个 tile。若一个 mesh 横跨多个 tile，自动检测会为这些 tile 建立目标；如果 UV 超出标准 10x10 范围，仍建议手动核查。
+当前版本按面在 tile 内的实际覆盖面积统计，边界线上的点不会把相邻 tile 误算进来；公共 API `get_udim_tiles` 返回对象使用的全部 tile，主 tile 检测则取覆盖面积最大的一块。首发支持**单个 mesh** 跨多个 tile 的直接烘焙与保存；多对象 UDIM、以及多 tile 下的通道打包、自定义贴图、PBR 转换和降噪会在准备阶段被拒绝。如果 UV 超出标准 10x10 范围，仍建议手动核查。
 
 ### 5.5 动画帧序列烘焙
 
@@ -301,7 +301,7 @@ BakeNexus 使用 `state_manager.py` 在系统临时目录写入上一次执行�
 sbt_last_session_<PID>.json
 ```
 
-按 PID 命名意味着：如果你同时开了多个 Blender 窗口并行烘焙，它们不会互相覆盖崩溃记录；而崩溃检测会扫描同一前缀的所有会话文件（最新优先），因此新开的 Blender 仍能发现上一个实例留下的未完成记录。它会记录：
+按 PID 命名意味着：如果你同时开了多个 Blender 窗口并行烘焙，它们不会互相覆盖记录。插件只读取和清理**当前进程**自己的文件，不认领其他实例或旧进程的记录。它会记录：
 
 - Job 名称
 - 总步骤数
@@ -311,23 +311,25 @@ sbt_last_session_<PID>.json
 - 当前通道
 - 最后一次错误
 
-如果 Blender 崩溃或流程中断，重新打开界面后可以根据 UI 提示决定是否恢复或清理状态。恢复并不意味着从任何内部细节处继续，而是基于记录到的执行位置做合理续跑：续跑索引会被限制在新构建队列的范围内，避免越界跳步。因此在关键生产任务中仍然建议保留中间结果和场景备份。
+烘焙中断后，从头重新运行所需作业。插件记录当前 Blender 进程的进度和错误用于诊断，不根据旧队列索引自动续跑，也不认领其他 Blender 实例的记录。手动清理只移除已明确标记的临时节点和未被引用的临时图像；没有可靠归属标记的旧 UV 层或属性不会按名字删除。
 
-如果烘焙前曾启用 Interactive Preview（交互预览）且崩溃退出，下次加载场景时系统会自动检测并恢复原始材质，无需手动操作。预览与正式烘焙互斥：启动烘焙时若预览仍处于开启状态，引擎会先自动还原原始材质再执行，预览材质不会成为烘焙输入。
+交互预览使用对象自身的临时材质；共享 mesh 上的数据材质槽不启用预览。启动烘焙前会按保存的槽位和材质恢复原场景，再读取烘焙材质。旧版预览只在能明确识别原材质和临时槽位时恢复；无法恢复的对象会被明确拒绝参加该作业。
 
 ### 8.1 紧急清理（Clean Up Bake Junk）
 
-异常中断偶尔会留下本应自动回收的临时数据（临时 UV 层、保护节点、`BT_` 前缀图像等）。`Baked Results` 面板底部提供了 **Clean Up Bake Junk** 按钮：它会扫描并移除这些残留、重置烘焙 UI 状态，并把清理明细写入系统临时目录的 `bakenexus_logs/cleanup_history.log` 供排查。正常完成的烘焙不需要手动使用它。
+异常中断偶尔会留下本应自动回收的临时数据。`Baked Results` 面板底部提供了 **Clean Up Bake Junk** 按钮：它只移除带 `is_bt_temp` 标记的临时节点、未被引用且带标记的临时图像，并重置烘焙 UI 状态；清理明细写入系统临时目录的 `bakenexus_logs/cleanup_history.log` 供排查。它**不会**按名字删除 UV 层、网格属性或同前缀用户图像，烘焙运行期间不可执行。正常完成的烘焙不需要手动使用它。
 
 ## 9. Headless 与脚本化使用
 
 ### 9.1 背景烘焙
 
 ```bash
-blender -b scene.blend -P automation/headless_bake.py -- --job "PBR_Job"
-blender -b scene.blend -P automation/headless_bake.py -- --output "C:/baked"
-blender -b scene.blend -P automation/headless_bake.py -- --job "PBR_Job" --output "C:/baked"
+blender -b scene.blend --python-exit-code 1 -P automation/headless_bake.py -- --job "PBR_Job"
+blender -b scene.blend --python-exit-code 1 -P automation/headless_bake.py -- --output "C:/baked"
+blender -b scene.blend --python-exit-code 1 -P automation/headless_bake.py -- --job "PBR_Job" --output "C:/baked"
 ```
+
+任一必需通道、打包或模型导出未完成，进程都会以非零状态退出；已经成功写出的贴图会保留。
 
 ### 9.2 使用限制
 
@@ -415,11 +417,12 @@ blender -b scene.blend -P automation/headless_bake.py -- --job "PBR_Job" --outpu
 
 ## 12. 已知限制与实战风险 (Critical Limitations)
 由于本项目目前由 **单人维护** 且深度使用了 **vibecode (AI) 开发流**，用户在使用时必须知晓以下边界：
-1. **测试不等于实战**：150+ 的自动化测试主要覆盖了标准几何体和基本 PBR 材质。面对包含复杂几何节点 (GeoNodes)、深度嵌套的 Shader 组或极端庞大的场景文件时，插件可能会由于 AI 生成的逻辑漏洞而崩溃或产生错误结果。
+1. **测试不等于实战**：170+ 的自动化测试主要覆盖标准几何体和基本 PBR 材质。面对包含复杂几何节点 (GeoNodes)、深度嵌套的 Shader 组或极端庞大的场景文件时，插件可能会由于 AI 生成的逻辑漏洞而崩溃或产生错误结果。
 2. **UI 刷新延迟**：在某些 Blender 4.5/5.0 的预发布版本中，动态列表的刷新可能存在延迟。
 3. **导出 Addon 依赖**：联动导出功能极度依赖第三方 FBX/GLB 插件的稳定性。如果这些内置 Addon 发生变化，BakeNexus 的导出链可能断裂。
 4. **性能瓶颈**：针对海量物体的批处理，目前尚未进行内存极限压力测试。
-5. **恢复机制限制**：`state_manager.py` 提供的崩溃恢复仅是“尽力而为”，无法保证在硬崩溃后完美还原所有未保存的场景状态。
+5. **首发组合限制**：单网格可直接烘焙和保存多个 UDIM tile。不支持多对象 UDIM，也不支持对多 tile 打包、生成自定义贴图、PBR 转换或降噪。组合对象、UDIM、拆材质及动画烘焙不同时执行模型应用或导出；关闭这些选项后仍可单独烘焙贴图。
+6. **中断不续跑**：烘焙中断后从头重新运行所需作业。插件只记录当前 Blender 进程的诊断，不根据旧队列索引自动续跑，也不认领其他实例的记录。
 
 **最终建议**：BakeNexus 目前是您的“第二选择”。在关键项目的最后交付阶段，请务必预留手动烘焙的时间作为兜底。
 

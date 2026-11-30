@@ -30,7 +30,9 @@ class SuiteCodeReviewFixes(unittest.TestCase):
         from baketool import bl_info
 
         self.assertEqual(bl_info["name"], "BakeNexus")
-        self.assertEqual(bl_info["version"], (1, 0, 0))
+        # Manifest/bl_info version equality is enforced by suite_extension_validation.
+        self.assertEqual(len(bl_info["version"]), 3)
+        self.assertTrue(all(isinstance(part, int) for part in bl_info["version"]))
         self.assertEqual(bl_info["blender"], (4, 2, 0))
         self.assertEqual(bl_info["author"], "lastraindrop")
 

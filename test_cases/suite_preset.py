@@ -302,5 +302,23 @@ class SuitePresetAndState(unittest.TestCase):
         PropertyIO().from_dict(restored, data)
         self.assertEqual(len(restored.custom_bake_channels), 0)
 
+    def test_failed_preset_preserves_jobs_and_other_jobs_own_their_sources(self):
+        first = JobBuilder("Keep first")
+        manager = bpy.context.scene.BakeJobs
+        second = manager.jobs.add()
+        second.name = "Keep second"
+        first.enable_channel("rough")
+        first.setting.pack_r = "rough"
+        manager.job_index = len(manager.jobs) - 1
+        self.assertEqual(first.setting.pack_r, "rough")
+        names = [job.name for job in manager.jobs]
+        index = manager.job_index
+        self.assertFalse(load_preset_into_jobs_manager(
+            manager, {"jobs": [{"name": "valid"}, {"setting": {"res_x": "bad"}}]}
+        ))
+        self.assertEqual([job.name for job in manager.jobs], names)
+        self.assertEqual(manager.job_index, index)
+        self.assertEqual(first.setting.pack_r, "rough")
+
 if __name__ == '__main__':
     unittest.main()

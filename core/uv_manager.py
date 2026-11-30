@@ -4,7 +4,7 @@ import numpy as np
 import logging
 from typing import Any, Dict, List, Set
 from .common import safe_context_override
-from .udim_utils import detect_object_udim_tile
+from .udim_utils import detect_object_udim_tile, get_tile_coverage
 from ..constants import SYSTEM_NAMES
 
 logger = logging.getLogger(__name__)
@@ -12,33 +12,7 @@ logger = logging.getLogger(__name__)
 
 def detect_object_udim_tiles(obj: bpy.types.Object) -> Set[int]:
     """Detect all UDIM tiles used by an object's active UV layer."""
-    if obj.type != "MESH" or not obj.data.uv_layers:
-        return {1001}
-
-    try:
-        uv_layer = obj.data.uv_layers.active
-        n_loops = len(obj.data.loops)
-        if n_loops == 0:
-            return {1001}
-
-        uvs = np.zeros(n_loops * 2, dtype=np.float32)
-        uv_layer.data.foreach_get("uv", uvs)
-        uvs = uvs.reshape(-1, 2)
-
-        u_indices = np.floor(uvs[:, 0]).astype(int)
-        v_indices = np.floor(uvs[:, 1]).astype(int)
-        valid = (
-            (u_indices >= 0) & (u_indices < 10) & (v_indices >= 0) & (v_indices < 10)
-        )
-
-        if not np.any(valid):
-            return {1001}
-
-        tiles = 1001 + u_indices[valid] + (v_indices[valid] * 10)
-        return {int(tile) for tile in np.unique(tiles)}
-    except (ValueError, AttributeError, IndexError) as e:
-        logger.warning(f"UV Detect Failed for {obj.name}: {e}")
-        return {1001}
+    return set(get_tile_coverage(obj)) or {1001}
 
 
 def get_active_uv_udim_tiles(objects: List[bpy.types.Object]) -> List[int]:
@@ -80,15 +54,14 @@ class UDIMPacker:
         used_tiles: set = set()
         pending_objects = []
 
-        for obj in objects:
+        for obj in sorted(objects, key=lambda item: item.name):
             current_tile = detect_object_udim_tile(obj)
-            if current_tile > 1001:
+            if current_tile > 1001 and current_tile not in used_tiles:
                 assignments[obj] = current_tile
                 used_tiles.add(current_tile)
             else:
                 pending_objects.append(obj)
 
-        pending_objects.sort(key=lambda o: o.name)
         next_tile = 1001
         for obj in pending_objects:
             while next_tile in used_tiles:

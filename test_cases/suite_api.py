@@ -28,6 +28,14 @@ class SuiteAPI(unittest.TestCase):
             loop.uv[0] += 2.0
         self.assertEqual(api.get_udim_tiles([self.obj]), [1003])
 
+    def test_udim_api_distinguishes_boundary_from_covered_tile(self):
+        bpy.ops.mesh.primitive_plane_add()
+        plane = bpy.context.active_object
+        self.assertEqual(api.get_udim_tiles([plane]), [1001])
+        for loop in plane.data.uv_layers.active.data:
+            loop.uv.x += 0.5
+        self.assertEqual(api.get_udim_tiles([plane]), [1001, 1002])
+
     def test_validation_api(self):
         # Invalid job (no objects)
         class MockJob:
@@ -55,15 +63,20 @@ class SuiteAPI(unittest.TestCase):
         if not scene.BakeJobs.jobs:
             scene.BakeJobs.jobs.add()
 
-        try:
-            res = api.bake([self.obj], use_selection=False)
-            # In headless mode, this might return False due to context restrictions
-            self.assertIsInstance(res, bool, f"API did not return bool: {res}")
-        except RuntimeError as e:
-            # Poll failed errors are acceptable in headless
-            self.assertIn("poll", str(e).lower(), f"Unexpected API crash: {e}")
-        except Exception as e:
-            self.fail(f"API crashed unexpectedly: {e}")
+        from ..core.common import reset_channels_logic
+
+        setting = scene.BakeJobs.jobs[0].setting
+        reset_channels_logic(setting)
+        for channel in setting.channels:
+            channel.enabled = channel.id == "color"
+        setting.device = "CPU"
+        setting.res_x = setting.res_y = 16
+        self.obj.active_material.node_tree.nodes.get("Principled BSDF").inputs["Base Color"].default_value = (1, 0, 0, 1)
+        self.assertTrue(api.bake([self.obj], use_selection=False))
+        img = next(img for img in bpy.data.images if img.get("is_bt_result"))
+        pixels = img.pixels[:]
+        self.assertGreater(max(pixels[0::4]), 0.95)
+        self.assertLess(max(pixels[1::4]), 0.05)
 
 if __name__ == '__main__':
     unittest.main()

@@ -5,6 +5,8 @@ import bpy
 import os
 import shutil
 import tempfile
+from pathlib import Path
+from unittest.mock import patch
 from .helpers import cleanup_scene, create_test_object, JobBuilder, ensure_cycles, assert_no_leak
 from ..core.engine import JobPreparer, BakeStepRunner
 
@@ -29,6 +31,157 @@ class SuiteProductionWorkflow(unittest.TestCase):
 
     def tearDown(self):
         cleanup_scene()
+
+    def test_modal_preview_and_saved_pixels_match(self):
+        from ..core.execution import BakeModalOperator
+
+        scene = bpy.context.scene
+        obj = create_test_object("PreviewSaved", color=(1, 0, 0, 1))
+        builder = JobBuilder("Preview saved").resolution(16).add_objects(obj).save_to(self.temp_dir)
+        for channel in builder.setting.channels:
+            channel.enabled = channel.id == "color"
+        builder.setting.device = "CPU"
+        material = obj.active_material
+        builder.setting.use_preview = True
+        queue = JobPreparer.prepare_execution_queue(bpy.context, [builder.job])
+        self.assertEqual(obj.active_material, material)
+        op = BakeModalOperator()
+        op.total_steps = len(queue)
+        op._process_single_step(bpy.context, queue[0])
+        self.assertFalse(op.failed_steps)
+        result = scene.baked_image_results[-1]
+        disk = bpy.data.images.load(result.filepath, check_existing=False)
+        try:
+            self.assertGreater(max(result.image.pixels[:][0::4]), 0.95)
+            self.assertEqual(list(result.image.pixels[:]), list(disk.pixels[:]))
+        finally:
+            bpy.data.images.remove(disk)
+
+    def test_synchronous_partial_bake_preserves_output_but_fails(self):
+        from ..core.engine import BakePassExecutor
+        from ..core.execution import run_synchronously
+
+        obj = create_test_object("Partial", color=(1, 0, 0, 1))
+        builder = JobBuilder("Partial").resolution(8).add_objects(obj).save_to(self.temp_dir)
+        builder.setting.name_setting = "OBJECT"
+        builder.setting.device = "CPU"
+        for channel in builder.setting.channels:
+            channel.enabled = channel.id in {"color", "rough"}
+        queue = JobPreparer.prepare_execution_queue(bpy.context, [builder.job])
+        execute = BakePassExecutor.execute
+
+        def bake_pass(context, setting, task, channel, *args):
+            if channel["id"] == "rough":
+                return None
+            return execute(context, setting, task, channel, *args)
+
+        errors = []
+        with patch.object(BakePassExecutor, "execute", side_effect=bake_pass):
+            self.assertFalse(run_synchronously(bpy.context, queue, errors))
+        self.assertEqual(len(errors), 1)
+        self.assertFalse(bpy.context.scene.is_baking)
+        self.assertTrue(list(Path(self.temp_dir).glob("Partial*.png")))
+
+    def test_texture_encoding_is_independent_of_view_transform(self):
+        from ..core.image_manager import save_image, set_image
+
+        scene = bpy.context.scene
+        view = scene.view_settings
+        original = (view.view_transform, view.look, view.exposure, view.gamma)
+        alternate = "AgX" if bpy.app.version >= (4, 0, 0) else "Filmic"
+        try:
+            for space, floating, value in (("sRGB", False, 0.18), ("Non-Color", True, 0.5)):
+                image = set_image(f"Encoding_{space}", 4, 4, full=floating, space=space)
+                image.pixels[:] = [value, value, value, 1] * 16
+                samples = []
+                for transform in ("Standard", alternate):
+                    view.view_transform = transform
+                    view.exposure = 1.25
+                    path = save_image(image, self.temp_dir, save_copy=True)
+                    self.assertTrue(path)
+                    self.assertEqual(view.view_transform, transform)
+                    self.assertEqual(view.exposure, 1.25)
+                    loaded = bpy.data.images.load(path, check_existing=False)
+                    try:
+                        loaded.colorspace_settings.name = space
+                        samples.append(loaded.pixels[0])
+                    finally:
+                        bpy.data.images.remove(loaded)
+                for sample in samples:
+                    self.assertAlmostEqual(sample, value, delta=1 / 255)
+        finally:
+            view.view_transform, view.look, view.exposure, view.gamma = original
+
+    def test_udim_tiles_contain_distinct_baked_pixels(self):
+        if bpy.app.version < (3, 4, 0):
+            self.skipTest("Tiled pixel verification requires Blender 3.4 or newer")
+        red = create_test_object("TileRed", color=(1, 0, 0, 1))
+        green = create_test_object("TileGreen", location=(3, 0, 0), color=(0, 1, 0, 1))
+        for loop in green.data.uv_layers.active.data:
+            loop.uv.x += 1
+        red.select_set(True)
+        bpy.ops.object.join()
+        obj = bpy.context.active_object
+        builder = JobBuilder("Two tiles").mode("UDIM").resolution(16).add_objects(obj).save_to(self.temp_dir)
+        builder.setting.device = "CPU"
+        for channel in builder.setting.channels:
+            channel.enabled = channel.id == "color"
+        queue = JobPreparer.prepare_execution_queue(bpy.context, [builder.job])
+        errors = []
+        results = BakeStepRunner(bpy.context).run(queue[0], errors=errors)
+        self.assertFalse(errors)
+        self.assertEqual(len(results), 1)
+        for tile, component in ((1001, 0), (1002, 1)):
+            path = results[0]["path"].replace("<UDIM>", str(tile))
+            image = bpy.data.images.load(path, check_existing=False)
+            try:
+                pixels = image.pixels[:]
+                self.assertGreater(max(pixels[component::4]), 0.95)
+                self.assertLess(max(pixels[1 - component::4]), 0.05)
+            finally:
+                bpy.data.images.remove(image)
+
+    def test_modal_animation_finishes_and_restores_frame(self):
+        from ..core.execution import BakeModalOperator
+
+        scene = bpy.context.scene
+        obj = create_test_object("Sequence")
+        base = obj.active_material.node_tree.nodes.get("Principled BSDF").inputs["Base Color"]
+        base.default_value = (1, 0, 0, 1)
+        base.keyframe_insert("default_value", frame=1)
+        base.default_value = (0, 1, 0, 1)
+        base.keyframe_insert("default_value", frame=2)
+
+        builder = JobBuilder("Sequence").resolution(8).add_objects(obj).save_to(self.temp_dir)
+        setting = builder.setting
+        for channel in setting.channels:
+            channel.enabled = channel.id == "color"
+        setting.device = "CPU"
+        setting.bake_motion = setting.bake_motion_use_custom = True
+        setting.bake_motion_start, setting.bake_motion_last = 1, 2
+        scene.frame_set(9, subframe=0.25)
+        op = BakeModalOperator()
+        op._original_frame, op._original_subframe = 9, 0.25
+        op.bake_queue = JobPreparer.prepare_execution_queue(bpy.context, [builder.job])
+        op.total_steps = len(op.bake_queue)
+        self.assertEqual(op.total_steps, 2)
+        for op.current_step_idx, step in enumerate(op.bake_queue):
+            op._process_single_step(bpy.context, step)
+        self.assertFalse(op.failed_steps)
+        image, info = next(iter(op.sequence_tracking.items()))
+        op.finish(bpy.context)
+        self.assertEqual(scene.bake_status, "Finished")
+        self.assertEqual((scene.frame_current, scene.frame_subframe), (9, 0.25))
+        self.assertEqual(image.source, "SEQUENCE")
+        for index, component in ((1, 0), (2, 1)):
+            path = info["first_path"].replace("_0001.png", f"_{index:04}.png")
+            frame = bpy.data.images.load(path, check_existing=False)
+            try:
+                pixels = frame.pixels[:]
+                self.assertGreater(max(pixels[component::4]), 0.95)
+                self.assertLess(max(pixels[1 - component::4]), 0.05)
+            finally:
+                bpy.data.images.remove(frame)
 
     def test_full_pipeline_execution(self):
         """

@@ -53,15 +53,11 @@ def create_preview_material(obj, s):
     if not obj or obj.type != 'MESH':
         return None
 
-    # Get or create preview material
-    mat = bpy.data.materials.get(PREVIEW_MAT_NAME)
-    if not mat:
-        mat = bpy.data.materials.new(name=PREVIEW_MAT_NAME)
-
+    mat = bpy.data.materials.new(name=PREVIEW_MAT_NAME)
+    mat["is_bt_preview"] = True
     mat.use_nodes = True
     nodes = mat.node_tree.nodes
     links = mat.node_tree.links
-    nodes.clear()
 
     # Create output and principled bsdf for base view
     output = nodes.new('ShaderNodeOutputMaterial')
@@ -164,32 +160,54 @@ def apply_preview(obj, setting):
 
     # Idempotency: rebuilding from the preview itself would destroy the
     # source node logic captured on the first apply.
-    if obj.active_material and obj.active_material.name == PREVIEW_MAT_NAME:
+    if "_bt_preview_slot" in obj or "_bt_orig_mat_name" in obj:
         return
 
-    if not obj.get("_bt_orig_mat_name"):
-        if obj.active_material:
-            obj["_bt_orig_mat_name"] = obj.active_material.name
+    index = obj.active_material_index
+    if index >= len(obj.material_slots):
+        return
+    slot = obj.material_slots[index]
+    if slot.link == "DATA" and obj.data.users > 1:
+        logger.warning("Preview requires an object material slot or an unshared mesh: %s", obj.name)
+        return
 
     preview_mat = create_preview_material(obj, setting)
     if preview_mat:
-        obj.active_material = preview_mat
+        obj["_bt_preview_slot"] = index
+        obj["_bt_preview_mat"] = preview_mat
+        if slot.material:
+            obj["_bt_preview_original"] = slot.material
+        slot.material = preview_mat
 
 def remove_preview(obj):
     """Restore original material."""
-    if obj is None:
-        return
+    if obj is None or obj.type != "MESH":
+        return True
+    if "_bt_preview_slot" in obj:
+        index = obj["_bt_preview_slot"]
+        preview = obj.get("_bt_preview_mat")
+        if preview:
+            slots = obj.material_slots
+            if index < len(slots) and slots[index].material == preview:
+                slots[index].material = obj.get("_bt_preview_original")
+            elif any(slot.material == preview for slot in slots):
+                return False
+        for key in ("_bt_preview_slot", "_bt_preview_original", "_bt_preview_mat"):
+            if key in obj:
+                del obj[key]
+        if preview and preview.get("is_bt_preview") and preview.users == 0:
+            bpy.data.materials.remove(preview)
+        return True
+
     orig_mat_name = obj.get("_bt_orig_mat_name")
     if orig_mat_name:
         orig_mat = bpy.data.materials.get(orig_mat_name)
-        if orig_mat:
-            obj.active_material = orig_mat
+        candidates = [slot for slot in obj.material_slots if slot.material and slot.material.name == PREVIEW_MAT_NAME]
+        if not orig_mat or len(candidates) != 1:
+            return False
+        candidates[0].material = orig_mat
         del obj["_bt_orig_mat_name"]
-
-    # Cleanup temp material if no one uses it
-    mat = bpy.data.materials.get(PREVIEW_MAT_NAME)
-    if mat and mat.users == 0:
-        bpy.data.materials.remove(mat)
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -203,6 +221,8 @@ def apply_baked_result(
     task_images: Dict[str, bpy.types.Image],
     setting: Any,
     task_base_name: str,
+    *,
+    temporary: bool = False,
 ) -> Optional[bpy.types.Object]:
     """Create or update a baked result object with applied textures.
 
@@ -223,10 +243,11 @@ def apply_baked_result(
         logger.warning("apply_baked_result: No images found to apply.")
         return None
     scene = context.scene
-    col = bpy.data.collections.get(
-        SYSTEM_NAMES["RESULT_COLLECTION"]
-    ) or bpy.data.collections.new(SYSTEM_NAMES["RESULT_COLLECTION"])
-    if col.name not in scene.collection.children:
+    col = context.collection if temporary else (
+        bpy.data.collections.get(SYSTEM_NAMES["RESULT_COLLECTION"])
+        or bpy.data.collections.new(SYSTEM_NAMES["RESULT_COLLECTION"])
+    )
+    if not temporary and col.name not in scene.collection.children:
         try:
             scene.collection.children.link(col)
         except (ReferenceError, RuntimeError, AttributeError) as e:
@@ -236,7 +257,7 @@ def apply_baked_result(
 
     # 1. Reuse existing baked object if possible to save memory
     target_name = f"{task_base_name}_Baked"
-    new_obj = bpy.data.objects.get(target_name)
+    new_obj = None if temporary else bpy.data.objects.get(target_name)
     if new_obj and not new_obj.get("is_bt_result", False):
         new_obj = None
 
@@ -262,7 +283,7 @@ def apply_baked_result(
             c.objects.unlink(new_obj)
         col.objects.link(new_obj)
 
-    new_obj["is_bt_result"] = True
+    new_obj["is_bt_result"] = not temporary
 
     first_val = next(iter(task_images.values()))
     if isinstance(first_val, dict):
@@ -281,6 +302,7 @@ def apply_baked_result(
         mat = create_simple_baked_material(f"{task_base_name}_Mat", task_images)
         new_obj.data.materials.clear()
         new_obj.data.materials.append(mat)
+        new_obj.material_slots[0].link = "DATA"
     return new_obj
 
 

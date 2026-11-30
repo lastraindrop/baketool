@@ -35,7 +35,7 @@ def bake_node_to_image(
     Returns:
         bpy.types.Image: The resulting baked image, or None if failed.
     """
-    from .image_manager import set_image, save_image
+    from .image_manager import link_saved_image, set_image, save_image
     from .common import safe_context_override
 
     if not (material and node):
@@ -43,7 +43,7 @@ def bake_node_to_image(
         return None
 
     img_name = f"{material.name}_{node.name}"
-    img_existed_before = bpy.data.images.get(img_name) is not None
+    previous_image = bpy.data.images.get(img_name)
     img = set_image(img_name, settings.res_x, settings.res_y)
 
     from .common import SceneSettingsContext
@@ -70,18 +70,18 @@ def bake_node_to_image(
                         tree.links.new(node.outputs[0], emi.inputs[0])
                         tree.links.new(emi.outputs[0], out.inputs[0])
 
-                        # Use compatibility layer for bake settings
-                        compat.set_bake_type(context.scene, "EMIT")
-
-                        bpy.ops.object.bake(
+                        result = bpy.ops.object.bake(
                             type="EMIT",
                             margin=settings.margin,
                             use_clear=True,
+                            use_selected_to_active=False,
                             target=compat.get_bake_target(),
                         )
+                        if "FINISHED" not in result:
+                            raise RuntimeError("Blender cancelled the node bake.")
 
                         if settings.use_external_save:
-                            save_image(
+                            path = save_image(
                                 img,
                                 settings.external_save_path,
                                 file_format=settings.image_settings.external_save_format,
@@ -90,9 +90,15 @@ def bake_node_to_image(
                                 quality=settings.image_settings.quality,
                                 exr_code=settings.image_settings.exr_code,
                                 tiff_codec=settings.image_settings.tiff_codec,
+                                scene=context.scene,
                             )
+                            if not path:
+                                raise RuntimeError("Could not save the baked node image.")
+                            link_saved_image(img)
                         else:
                             img.pack()
+                    else:
+                        raise RuntimeError("The material has no active output node.")
 
             return img
     except (AttributeError, KeyError, ReferenceError, RuntimeError) as e:
@@ -101,7 +107,7 @@ def bake_node_to_image(
         else:
             logger.exception(f"Node baking failed: {e}")
         # Cleanup: remove newly created image to avoid resource leak
-        if img and not img_existed_before:
+        if img and img != previous_image:
             try:
                 bpy.data.images.remove(img, do_unlink=True)
             except (ReferenceError, RuntimeError):
@@ -146,6 +152,7 @@ class NodeGraphHandler:
         self.temp_attributes = []
         self.original_links = {}
         self.original_active_nodes = {}
+        self.protection_image = None
 
     def __enter__(self):
         for mat in self.materials:
@@ -156,7 +163,11 @@ class NodeGraphHandler:
             self.original_links[mat] = links_data
             self.original_active_nodes[mat] = tree.nodes.active
 
-        self._prepare_session_nodes()
+        try:
+            self._prepare_session_nodes()
+        except Exception:
+            self.cleanup()
+            raise
         return self
 
     def __exit__(self, exc_type, exc_val, exc_tb):
@@ -168,8 +179,10 @@ class NodeGraphHandler:
         for mat in self.materials:
             tree = mat.node_tree
             tex_n = tree.nodes.new("ShaderNodeTexImage")
-            emi_n = tree.nodes.new("ShaderNodeEmission")
             tex_n["is_bt_temp"] = True
+            self.session_nodes[mat] = {"tex": tex_n}
+            self.temp_logic_nodes[mat] = []
+            emi_n = tree.nodes.new("ShaderNodeEmission")
             emi_n["is_bt_temp"] = True
 
             self.session_nodes[mat] = {"tex": tex_n, "emi": emi_n}
@@ -238,14 +251,9 @@ class NodeGraphHandler:
                 pass
 
         # 4. Explicitly remove the protection dummy image
-        d = bpy.data.images.get(SYSTEM_NAMES["DUMMY_IMG"])
-        if d:
-            try:
-                d.use_fake_user = False
-                if d.users == 0:
-                    bpy.data.images.remove(d)
-            except (ReferenceError, RuntimeError):
-                pass
+        if self.protection_image and self.protection_image.users == 0:
+            bpy.data.images.remove(self.protection_image)
+        self.protection_image = None
 
     def setup_protection(
         self,
@@ -267,11 +275,6 @@ class NodeGraphHandler:
             active_materials = self.materials
 
         active_set = set(active_materials)
-        d = bpy.data.images.get(SYSTEM_NAMES["DUMMY_IMG"]) or bpy.data.images.new(
-            SYSTEM_NAMES["DUMMY_IMG"], 32, 32, alpha=True
-        )
-        d.use_fake_user = True
-
         for obj in objects:
             if obj.type != "MESH":
                 continue
@@ -280,10 +283,15 @@ class NodeGraphHandler:
                 if m and m.use_nodes and m not in active_set:
                     if m.library:
                         continue
+                    if self.protection_image is None:
+                        self.protection_image = bpy.data.images.new(
+                            SYSTEM_NAMES["DUMMY_IMG"], 32, 32, alpha=True
+                        )
+                        self.protection_image["is_bt_temp"] = True
                     self._add_node(
                         m,
                         "ShaderNodeTexImage",
-                        image=d,
+                        image=self.protection_image,
                         name=SYSTEM_NAMES["PROTECTION_NODE"],
                         label=SYSTEM_NAMES["PROTECTION_LABEL"],
                     )

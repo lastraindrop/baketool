@@ -116,20 +116,8 @@ for hp_obj in high_polys:
 
 **规则**：任何 `bpy.ops.object.bake` 调用的 `target` 参数必须经过 `compat.get_bake_target()`，禁止硬编码 `"IMAGE_TEXTURES"`。
 
-### 2.4 全局状态封装 (Global State Encapsulation)
-Google Python Style Guide §3.5 要求避免模块级可变状态。BakeNexus 采用 Registry 模式：
-
-```python
-# __init__.py
-class _RegistryState:
-    def __init__(self):
-        self.classes_to_register: list = []
-        self.addon_keymaps: list = []
-
-registry = _RegistryState()
-```
-
-所有 `register()` / `unregister()` 操作通过 `registry.classes_to_register` 和 `registry.addon_keymaps` 访问。`thumbnail_manager.py` 中的 `preview_collections` 字典同样已改为模块私有 `_preview_collections`，通过函数 API 访问。
+### 2.4 注册生命周期 (Registration Lifecycle)
+`__init__.register()` 使用一个 `ExitStack` 记录每个成功步骤的撤销操作（类、场景属性、菜单、handler、keymap、翻译）。若中途失败，已完成的步骤按逆序自动撤销，不会留下半注册状态；全部成功后才把该栈保存给 `unregister()` 使用。`thumbnail_manager.py` 中的预览集合为模块私有 `_preview_collections`，通过函数 API 访问。
 
 ### 2.5 异常安全策略 (Exception Safety)
 - 禁止 bare `except:`，必须显式指定异常类型。
@@ -153,7 +141,7 @@ registry = _RegistryState()
 - 对象被隐藏或锁定。
 - 磁盘空间不足或路径只读。
 - 材质节点树为空或存在循环引用。
-- 在烘焙过程中强制关闭 Blender（通过 `state_manager.py` 实现崩溃记录）。
+- 在烘焙过程中强制关闭 Blender（`state_manager.py` 仅记录本进程诊断，不自动续跑）。
 
 ### 3.3 发布前最低验证组合
 
@@ -169,9 +157,10 @@ registry = _RegistryState()
 ### 3.4 CI 管道有效性规则
 Github Actions 管道必须在合并前验证测试报告的内容，而非仅检查退出码：
 
-1. **verify job 必须解析 JSON 报告**：遍历所有测试报告，`failures > 0 or errors > 0` 则返回非零退出码
-2. **lint 不能使用 `|| true`**：lint failures should gate merges
-3. **路径分隔符跨平台**：`os.pathsep` 替代硬编码分号
+1. **verify job 必须解析 JSON 报告**：报告集合必须与预期 Blender 版本全集一致，每份 `total > 0` 且 `failures == 0 and errors == 0`
+2. **自检与 CI 共用判定**：`ops.py` 与 `multi_version_test.py` 均调用 `summarize_cli_result()`，不接受"退出码 0 但无报告"或文本兜底
+3. **lint 不能使用 `|| true`**：lint failures should gate merges
+4. **路径分隔符跨平台**：`os.pathsep` 替代硬编码分号
 
 ### 3.5 代码风格约定 (Code Style Conventions)
 BakeNexus 代码库遵循 **Google Python Style Guide** 的子集，以下是我们强制和推荐的实践：

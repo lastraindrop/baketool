@@ -7,8 +7,9 @@ scripts and other add-ons to interact with BakeNexus programmatically.
 import bpy
 import logging
 from typing import Any, Optional, List
-from .engine import JobPreparer, BakeStepRunner
-from .udim_utils import detect_object_udim_tile
+from .engine import JobPreparer
+from .execution import run_synchronously
+from .uv_manager import get_active_uv_udim_tiles
 from .common import ValidationResult
 
 logger = logging.getLogger(__name__)
@@ -27,7 +28,7 @@ def bake(
         context: Optional Blender context (uses bpy.context if None).
 
     Returns:
-        bool: True if bake started successfully.
+        bool: True if the requested bake completed successfully.
     """
     ctx = context if context is not None else bpy.context
     if use_selection:
@@ -41,6 +42,9 @@ def bake(
         logger.error("API Error: BakeNexus properties not registered.")
         return False
 
+    if ctx.scene.is_baking:
+        return False
+
     jobs_manager = ctx.scene.BakeJobs
     if not jobs_manager.jobs:
         jobs_manager.jobs.add()
@@ -48,35 +52,30 @@ def bake(
         from .common import reset_channels_logic
         reset_channels_logic(jobs_manager.jobs[0].setting)
 
-    job = jobs_manager.jobs[0]
+    from .common import get_active_job
+
+    job = get_active_job(jobs_manager)
     active_obj = (
         ctx.active_object
         if (ctx.active_object and ctx.active_object.type == 'MESH')
         else None
     )
 
-    queue = JobPreparer.prepare_quick_bake_queue(ctx, job, objects, active_obj)
+    errors = []
+    queue = JobPreparer.prepare_quick_bake_queue(ctx, job, objects, active_obj, errors=errors)
     if not queue:
         logger.warning("API Warning: No bake steps generated for the given objects.")
         return False
 
-    runner = BakeStepRunner(ctx)
-    for step in queue:
-        results = runner.run(step)
-        if not results:
-            channel_name = step.channels[0] if step.channels else "unknown"
-            logger.error(f"API Error: Bake step failed for {channel_name}")
-            return False
-
-    return True
+    success = run_synchronously(ctx, queue, errors)
+    for error in errors:
+        logger.error(error)
+    return success
 
 
 def get_udim_tiles(objects: List[bpy.types.Object]) -> List[int]:
     """Returns a list of unique UDIM tiles used by the given objects."""
-    tiles = set()
-    for obj in objects:
-        tiles.add(detect_object_udim_tile(obj))
-    return sorted(list(tiles))
+    return get_active_uv_udim_tiles(objects) if objects else []
 
 def validate_settings(
     job: Any, context: Optional[bpy.types.Context] = None

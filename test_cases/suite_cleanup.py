@@ -4,6 +4,7 @@ import unittest
 import bpy
 import os
 import sys
+from unittest.mock import patch
 
 # Ensure addon is in path
 addon_dir = os.path.dirname(os.path.dirname(__file__))
@@ -52,6 +53,50 @@ class SuiteCleanup(unittest.TestCase):
 
         # Restore for other tests
         baketool.register()
+
+    def test_failed_registration_rolls_back(self):
+        baketool.unregister()
+        try:
+            with patch.object(
+                baketool.preset_handler.UpdateCrashCacheHandler,
+                "register", side_effect=RuntimeError("registration failed"),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "registration failed"):
+                    baketool.register()
+            self.assertFalse(hasattr(bpy.types.Scene, "BakeJobs"))
+            handler = baketool.preset_handler.AutoLoadHandler.load_default_preset
+            self.assertNotIn(handler, bpy.app.handlers.load_post)
+        finally:
+            baketool.register()
+
+    def test_cleanup_preserves_user_data(self):
+        from .helpers import JobBuilder, create_test_object
+        from ..core.bake_types import BakeTask
+        from ..core.engine import BakePassExecutor
+        from ..core.node_manager import NodeGraphHandler
+
+        obj = create_test_object("KeepAttributes")
+        obj.data.attributes.new("BT_ATTR_ELEMENT", "FLOAT", "POINT")
+        image = bpy.data.images.new("BT_Protection_Dummy", 2, 2)
+        artwork = bpy.data.images.new("BT_TEMP_UserArtwork", 2, 2)
+        image.use_fake_user = True
+        setting = JobBuilder("Protect data").setting
+        with NodeGraphHandler([]) as nodes:
+            name = BakePassExecutor._ensure_attributes(
+                BakeTask([obj], [], obj, obj.name, obj.name), setting, nodes, "ID_ele"
+            )
+            self.assertNotEqual(name, "BT_ATTR_ELEMENT")
+        self.assertNotIn(name, obj.data.attributes)
+        scene = bpy.context.scene
+        scene.is_baking = True
+        try:
+            self.assertFalse(bpy.ops.baketool.emergency_cleanup.poll())
+        finally:
+            scene.is_baking = False
+        bpy.ops.baketool.emergency_cleanup()
+        self.assertEqual(obj.data.attributes["BT_ATTR_ELEMENT"].data_type, "FLOAT")
+        self.assertEqual(bpy.data.images.get(image.name), image)
+        self.assertEqual(bpy.data.images.get(artwork.name), artwork)
 
 if __name__ == '__main__':
     unittest.main()

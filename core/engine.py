@@ -16,7 +16,7 @@ from .common import (
     apply_baked_result,
     log_error,
 )
-from .image_manager import set_image, save_image
+from .image_manager import link_saved_image, set_image, save_image
 from .math_utils import (
     get_image_pixels_as_numpy,
     process_pbr_numpy,
@@ -77,7 +77,10 @@ class RuntimeJobSettingProxy:
     ):
         self._orig = original_setting
         self.bake_objects = [
-            RuntimeBakeObject(o, detect_object_udim_tile(o)) for o in override_objects
+            RuntimeBakeObject(
+                o, detect_object_udim_tile(o) if original_setting.bake_mode == "UDIM" else 1001
+            )
+            for o in override_objects
         ]
         self.active_object = override_active
 
@@ -267,7 +270,7 @@ class BakeStepRunner:
         self.context = context if context else bpy.context
         self.scene = scene if scene else self.context.scene
 
-    def run(self, step: BakeStep, state_mgr: Any = None, queue_idx: int = 0) -> List[Dict[str, Any]]:
+    def run(self, step: BakeStep, state_mgr: Any = None, queue_idx: int = 0, *, errors=None) -> List[Dict[str, Any]]:
         """Execute a single Step and return the generated results.
 
         Args:
@@ -285,6 +288,8 @@ class BakeStepRunner:
             step.frame_info,
         )
         scene = self.scene
+        if errors is None:
+            errors = []
         if f_info:
             scene.frame_set(f_info["frame"])
 
@@ -296,11 +301,6 @@ class BakeStepRunner:
         if task.active_obj and task.active_obj not in uv_objects:
             uv_objects.append(task.active_obj)
 
-        if job.setting.use_preview:
-            # The shared preview material must never become a bake input.
-            for o in uv_objects:
-                remove_preview(o)
-
         with ExitStack() as stack:
             stack.enter_context(BakeContextManager(self.context, job.setting))
             stack.enter_context(
@@ -308,9 +308,13 @@ class BakeStepRunner:
             )
             stack.enter_context(UVLayoutManager(uv_objects, job.setting, self.context))
 
-            udim_tiles = BakePassExecutor.get_udim_configuration(
-                job.setting, task.objects
+            udim_tiles = (
+                get_active_uv_udim_tiles(task.objects)
+                if job.setting.bake_mode == "UDIM" else None
             )
+            if udim_tiles and len(udim_tiles) > 1 and JobPreparer._uses_pixel_postprocessing(job.setting, channels):
+                errors.append(f"{job.name}: post-processing is unsupported for multiple UDIM tiles.")
+                return results
             handler = stack.enter_context(NodeGraphHandler(task.materials))
 
             handler.setup_protection(task.objects, task.materials)
@@ -352,16 +356,14 @@ class BakeStepRunner:
                     except (AttributeError, RuntimeError) as e:
                         logger.debug(f"Failed to update state: {e}")
 
-                img = BakePassExecutor.execute(
-                    self.context,
-                    job.setting,
-                    task,
-                    c,
-                    handler,
-                    baked_images,
-                    udim_tiles,
-                    array_cache,
-                )
+                try:
+                    img = BakePassExecutor.execute(
+                        self.context, job.setting, task, c, handler, baked_images,
+                        udim_tiles, array_cache,
+                    )
+                except (RuntimeError, ValueError) as error:
+                    errors.append(f"{job.name} / {task.base_name} / {c['name']}: {error}")
+                    continue
                 bake_duration = time.time() - start_time
 
                 if img:
@@ -373,10 +375,13 @@ class BakeStepRunner:
                             self.context, img, reuse_scene=denoise_scene
                         )
 
-                    baked_images[BakePassExecutor.get_result_key(c)] = img
-
                     save_start = time.time()
-                    path = self._handle_save(job.setting, task, img, f_info)
+                    try:
+                        path = self._handle_save(job.setting, task, img, f_info)
+                    except RuntimeError as error:
+                        errors.append(f"{job.name} / {task.base_name} / {c['name']}: {error}")
+                        continue
+                    baked_images[BakePassExecutor.get_result_key(c)] = img
                     save_duration = time.time() - save_start
 
                     total_duration = bake_duration + save_duration
@@ -404,17 +409,36 @@ class BakeStepRunner:
                             },
                         }
                     )
+                else:
+                    errors.append(f"{job.name} / {task.base_name}: no image for {c['name']}.")
 
             if job.setting.use_packing:
                 scene.bake_status = f"Packing Channels... - {task.base_name}"
-                packed_res = self._handle_channel_packing(
-                    job.setting, task, baked_images, f_info, array_cache, udim_tiles
-                )
+                try:
+                    packed_res = self._handle_channel_packing(
+                        job.setting, task, baked_images, f_info, array_cache, udim_tiles
+                    )
+                except RuntimeError as error:
+                    packed_res = None
+                    logger.error("Could not save packed image: %s", error)
                 if packed_res:
                     results.append(packed_res)
+                else:
+                    errors.append(f"{job.name} / {task.base_name}: channel packing failed.")
 
-            self._handle_post_bake(job, task, baked_images, f_info)
+        if not errors:
+                try:
+                    applied = self._handle_post_bake(job, task, baked_images, f_info)
+                except RuntimeError as error:
+                    applied = False
+                    logger.exception("Could not apply baked result: %s", error)
+                if not applied:
+                    errors.append(f"{job.name} / {task.base_name}: could not apply or export the baked result.")
 
+        if not f_info:
+            for result in results:
+                if result["path"]:
+                    link_saved_image(result["image"])
         return results
 
     def _handle_save(self, s: Any, task: BakeTask, img: bpy.types.Image, f_info: Optional[Dict]) -> str:
@@ -447,6 +471,7 @@ class BakeStepRunner:
                 quality=s.quality,
                 exr_code=s.exr_code,
                 tiff_codec=s.tiff_codec,
+                scene=self.scene,
             )
             if not path:
                 raise RuntimeError(f"Failed to save baked image '{img.name}'.")
@@ -472,12 +497,13 @@ class BakeStepRunner:
             Result dict for the packed image or None.
         """
         pack_map = {}
-        for idx, attr in enumerate(["pack_r", "pack_g", "pack_b", "pack_a"]):
-            src_id = BakePassExecutor.normalize_source_id(
-                getattr(s, attr), baked_images
-            )
-            if src_id != "NONE" and src_id in baked_images:
-                pack_map[idx] = baked_images[src_id]
+        for idx, source in enumerate((s.pack_r, s.pack_g, s.pack_b, s.pack_a)):
+            src_id = BakePassExecutor.normalize_source_id(source, baked_images)
+            if src_id == "NONE":
+                continue
+            if src_id not in baked_images:
+                return None
+            pack_map[idx] = baked_images[src_id]
 
         if not pack_map:
             return None
@@ -515,7 +541,7 @@ class BakeStepRunner:
             }
         return None
 
-    def _handle_post_bake(self, job: Any, task: BakeTask, baked_images: Dict, f_info: Optional[Dict]) -> None:
+    def _handle_post_bake(self, job: Any, task: BakeTask, baked_images: Dict, f_info: Optional[Dict]) -> bool:
         """Handle apply to scene and export model after baking is done.
 
         Args:
@@ -524,38 +550,35 @@ class BakeStepRunner:
             baked_images: Collection of generated images.
             f_info: Animation frame info (post-bake only for static).
         """
-        if f_info:
-            return
+        if f_info or not (job.setting.apply_to_scene or job.setting.export_model):
+            return True
 
-        res_obj = None
-        if job.setting.apply_to_scene or job.setting.export_model:
-            self.scene.bake_status = f"Preparing Material... - {task.base_name}"
-            res_obj = apply_baked_result(
-                self.context,
-                task.active_obj,
-                baked_images,
-                job.setting,
-                task.base_name,
-            )
-
-        if res_obj and job.setting.export_model and job.setting.use_external_save:
+        setting = job.setting
+        self.scene.bake_status = f"Preparing Material... - {task.base_name}"
+        res_obj = apply_baked_result(
+            self.context, task.active_obj, baked_images, setting, task.base_name,
+            temporary=not setting.apply_to_scene,
+        )
+        if not res_obj:
+            return False
+        try:
+            if not setting.export_model:
+                return True
             self.scene.bake_status = f"Exporting Model... - {task.base_name}"
-            ModelExporter.export(
-                self.context,
-                res_obj,
-                job.setting,
-                folder_name=job.setting.folder_name if job.setting.create_new_folder else task.folder_name,
+            return ModelExporter.export(
+                self.context, res_obj, setting,
+                folder_name=setting.folder_name if setting.create_new_folder else task.folder_name,
                 file_name=task.base_name,
             )
-
-        if res_obj and not job.setting.apply_to_scene:
-            try:
-                for mat_slot in res_obj.material_slots:
-                    if mat_slot.material:
-                        bpy.data.materials.remove(mat_slot.material)
+        finally:
+            if not setting.apply_to_scene:
+                mesh = res_obj.data
+                materials = set(mat for mat in mesh.materials if mat)
                 bpy.data.objects.remove(res_obj, do_unlink=True)
-            except (ReferenceError, RuntimeError) as e:
-                logger.error(f"Failed to cleanup temp export object: {e}")
+                bpy.data.meshes.remove(mesh)
+                for mat in materials:
+                    if mat.users == 0:
+                        bpy.data.materials.remove(mat)
 
 
 class TaskBuilder:
@@ -669,7 +692,7 @@ class JobPreparer:
 
     @staticmethod
     def prepare_execution_queue(
-        context: bpy.types.Context, jobs: List[Any]
+        context: bpy.types.Context, jobs: List[Any], *, errors=None
     ) -> List[BakeStep]:
         """Create a list of bake steps to be executed.
 
@@ -681,40 +704,58 @@ class JobPreparer:
             Flattened list of BakeStep objects.
         """
         queue = []
-        scene = context.scene
-
         for job in jobs:
-            result = JobPreparer.validate_job(job, scene, context.view_layer)
-            if not result.success:
-                logger.error(result.message)
-                scene.bake_error_log += result.message + "\n"
-                continue
-
             s = job.setting
             objs = [o.bakeobject for o in s.bake_objects if o.bakeobject]
-
-            if not objs:
-                logger.warning(f"Job {job.name} has no valid objects. Skipping.")
-                continue
-
-            active = (
-                s.active_object
-                if s.active_object
-                else next((o for o in objs if o.type == "MESH"), objs[0])
-            )
-
-            tasks = TaskBuilder.build(context, s, objs, active)
-            channels = JobPreparer._collect_channels(job)
-            if not channels:
-                continue
-
-            frames = JobPreparer._build_frame_list(s, scene)
-
-            for f_info in frames:
-                for task in tasks:
-                    queue.append(BakeStep(job, task, channels, f_info))
+            active = s.active_object or next((o for o in objs if o.type == "MESH"), None)
+            queue.extend(JobPreparer._prepare_job(context, job, objs, active, errors))
 
         return queue
+
+    @staticmethod
+    def _prepare_job(context, job, objects, active, errors):
+        result = JobPreparer.validate_job(job, context.scene, context.view_layer)
+        if not result.success:
+            message = result.message
+        elif not all(remove_preview(obj) for obj in dict.fromkeys([*objects, active])):
+            message = f"{job.name}: could not restore preview materials."
+        else:
+            setting = job.setting
+            tasks = TaskBuilder.build(context, setting, objects, active)
+            channels = JobPreparer._collect_channels(job)
+            frames = JobPreparer._build_frame_list(setting, context.scene)
+            post_bake = setting.apply_to_scene or setting.export_model
+            if post_bake and (any(frames) or setting.bake_mode in {"COMBINE_OBJECT", "UDIM", "SPLIT_MATERIAL"}):
+                message = f"{job.name}: applying or exporting a model is unsupported for this bake mode."
+            elif setting.export_model and not setting.use_external_save:
+                message = f"{job.name}: model export requires external save."
+            elif (
+                setting.bake_mode == "UDIM"
+                and JobPreparer._uses_pixel_postprocessing(setting, channels)
+                and len(BakePassExecutor.get_udim_configuration(setting, objects)) > 1
+            ):
+                message = f"{job.name}: post-processing is unsupported for multiple UDIM tiles."
+            elif tasks and channels and frames:
+                if errors is not None and setting.bake_mode == "SINGLE_OBJECT" and len(tasks) < len(objects):
+                    errors.append(f"{job.name}: some objects have no material.")
+                return [
+                    BakeStep(job, task, channels, frame)
+                    for frame in frames
+                    for task in tasks
+                ]
+            else:
+                message = f"{job.name}: no bake tasks, frames, or enabled channels."
+        log_error(context, message)
+        if errors is not None:
+            errors.append(message)
+        return []
+
+    @staticmethod
+    def _uses_pixel_postprocessing(setting, channels):
+        return setting.use_packing or setting.use_denoise or any(
+            channel["id"] == "CUSTOM" or channel["id"].startswith("pbr_conv_")
+            for channel in channels
+        )
 
     @staticmethod
     def validate_job(
@@ -738,6 +779,11 @@ class JobPreparer:
         if not objs:
             return ValidationResult(
                 False, UI_MESSAGES["JOB_SKIPPED_NO_OBJS"].format(job.name), job.name
+            )
+
+        if s.bake_mode == "UDIM" and len(objs) > 1:
+            return ValidationResult(
+                False, f"{job.name}: UDIM baking requires a single mesh object.", job.name
             )
 
         if s.bake_mode == "SELECT_ACTIVE":
@@ -832,6 +878,8 @@ class JobPreparer:
         reference_job: Any,
         selected_objects: List[bpy.types.Object],
         active_object: Optional[bpy.types.Object],
+        *,
+        errors=None,
     ) -> List[BakeStep]:
         """Construct a temporary execution queue for current selection.
 
@@ -864,27 +912,10 @@ class JobPreparer:
         )
         runtime_job = RuntimeJobProxy(reference_job, runtime_setting)
 
-        result = JobPreparer.validate_job(
-            runtime_job, context.scene, context.view_layer
+        active = active_object if runtime_setting.bake_mode == "SELECT_ACTIVE" else (
+            active_object if active_object in bake_objs else next(iter(bake_objs), None)
         )
-        if not result.success:
-            logger.warning(result.message)
-            return []
-
-        # Build Tasks
-        tasks = TaskBuilder.build(context, runtime_setting, bake_objs, active_object)
-        channels = JobPreparer._collect_channels(
-            reference_job
-        )
-
-        queue = []
-        frames = JobPreparer._build_frame_list(runtime_setting, context.scene)
-
-        for f_info in frames:
-            for task in tasks:
-                queue.append(BakeStep(runtime_job, task, channels, f_info))
-
-        return queue
+        return JobPreparer._prepare_job(context, runtime_job, bake_objs, active, errors)
 
     @staticmethod
     def _build_frame_list(setting: Any, scene: bpy.types.Scene) -> List[Optional[Dict]]:
@@ -950,6 +981,8 @@ class JobPreparer:
         def sort_key(x):
             if x["id"].startswith("ID"):
                 return 0
+            if x["id"] == "CUSTOM":
+                return 3
             if x["info"].get("cat") == "EXTENSION":
                 return 2
             return 1
@@ -1058,17 +1091,22 @@ class BakePassExecutor:
             setting, task, c_config, udim_tiles
         )
 
-        # 2. Path A: NumPy-based post-processing (Bypass Blender Bake)
-        if cls._try_custom_channel(chan_id, prop, img, current_results, array_cache):
-            return img
-
-        if cls._try_numpy_pbr(chan_id, prop, img, current_results, array_cache):
-            return img
-
-        # 3. Path B: Standard Blender Bake Pipeline
-        return cls._run_blender_bake_pipeline(
-            context, setting, task, c_config, handler, img, cleanup_on_failure
-        )
+        try:
+            if chan_id == "CUSTOM":
+                if cls._try_custom_channel(chan_id, prop, img, current_results, array_cache):
+                    return img
+            elif chan_id.startswith("pbr_conv_"):
+                if cls._try_numpy_pbr(chan_id, prop, img, current_results, array_cache):
+                    return img
+            else:
+                return cls._run_blender_bake_pipeline(
+                    context, setting, task, c_config, handler, img, cleanup_on_failure
+                )
+        except Exception:
+            cls._cleanup_failed_image(img, remove_datablock=cleanup_on_failure)
+            raise
+        cls._cleanup_failed_image(img, remove_datablock=cleanup_on_failure)
+        return None
 
     @classmethod
     def _create_target_image(cls, setting, task, c_config, udim_tiles):
@@ -1076,7 +1114,7 @@ class BakePassExecutor:
         target_cs, is_float = cls._get_color_settings(setting, prop, c_config)
         custom_name = f"_{c_config['name']}" if c_config["id"] == "CUSTOM" else ""
         img_name = f"{c_config['prefix']}{task.base_name}{custom_name}{c_config['suffix']}"
-        cleanup_on_failure = bpy.data.images.get(img_name) is None
+        previous_image = bpy.data.images.get(img_name)
 
         tile_resolutions = {}
         if setting.bake_mode == "UDIM":
@@ -1086,23 +1124,21 @@ class BakePassExecutor:
                 if bo.bakeobject and bo.override_size
             }
 
-        return (
-            set_image(
-                img_name,
-                setting.res_x,
-                setting.res_y,
-                alpha=setting.use_alpha,
-                full=is_float,
-                space=target_cs,
-                clear=setting.use_clear_image,
-                basiccolor=setting.color_base,
-                use_udim=(setting.bake_mode == "UDIM"),
-                udim_tiles=udim_tiles,
-                tile_resolutions=tile_resolutions,
-                setting=setting,
-            ),
-            cleanup_on_failure,
+        img = set_image(
+            img_name,
+            setting.res_x,
+            setting.res_y,
+            alpha=setting.use_alpha,
+            full=is_float,
+            space=target_cs,
+            clear=setting.use_clear_image,
+            basiccolor=setting.color_base,
+            use_udim=(setting.bake_mode == "UDIM"),
+            udim_tiles=udim_tiles,
+            tile_resolutions=tile_resolutions,
+            setting=setting,
         )
+        return img, img != previous_image
 
     @classmethod
     def _run_blender_bake_pipeline(
@@ -1465,7 +1501,7 @@ class ModelExporter:
         setting: Any,
         folder_name: str = "",
         file_name: str = ""
-    ) -> None:
+    ) -> bool:
         """Main export entry point with state management.
 
         Args:
@@ -1476,11 +1512,11 @@ class ModelExporter:
             file_name: Base filename.
         """
         if not obj or not setting.external_save_path:
-            return
+            return False
 
         target_dir = ModelExporter._prepare_dir(setting, folder_name)
         if not target_dir:
-            return
+            return False
 
         final_file_name = bpy.path.clean_name(file_name if file_name else obj.name)
         file_path_base = target_dir / final_file_name
@@ -1514,8 +1550,11 @@ class ModelExporter:
             abs_filepath = str(file_path_base.resolve())
             if ModelExporter._execute_format_export(abs_filepath, setting):
                 logger.info(f"Exported: {setting.export_format} -> {abs_filepath}")
+                return True
+            return False
         except (RuntimeError, IOError) as e:
             logger.exception(f"Export Error: {e}")
+            return False
         finally:
             if is_temp and export_obj:
                 mesh_ref = export_obj.data
@@ -1561,24 +1600,24 @@ class ModelExporter:
         if fmt == "FBX":
             if hasattr(bpy.ops.export_scene, "fbx"):
                 path_mode = "COPY" if use_tex else "AUTO"
-                bpy.ops.export_scene.fbx(
+                result = bpy.ops.export_scene.fbx(
                     filepath=f"{abs_filepath}.fbx",
                     use_selection=True,
                     path_mode=path_mode,
                     embed_textures=use_tex,
                     mesh_smooth_type="FACE",
                 )
-                return True
+                return "FINISHED" in result
             logger.error("BakeNexus: FBX Export failed - Addon 'io_scene_fbx' is disabled.")
             return False
         if fmt == "GLB":
             if hasattr(bpy.ops.export_scene, "gltf"):
-                bpy.ops.export_scene.gltf(
+                result = bpy.ops.export_scene.gltf(
                     filepath=f"{abs_filepath}.glb",
                     use_selection=True,
                     export_format="GLB",
                 )
-                return True
+                return "FINISHED" in result
             logger.error("BakeNexus: GLB Export failed - Addon 'io_scene_gltf2' is disabled.")
             return False
         if fmt == "USD":
@@ -1590,8 +1629,7 @@ class ModelExporter:
                 }
                 if "selected_objects_only" in bpy.ops.wm.usd_export.get_rna_type().properties:
                     usd_params["selected_objects_only"] = True
-                bpy.ops.wm.usd_export(**usd_params)
-                return True
+                return "selected_objects_only" in usd_params and "FINISHED" in bpy.ops.wm.usd_export(**usd_params)
             logger.error("BakeNexus: USD Export failed - Not supported in this Blender build or addon disabled.")
         return False
 

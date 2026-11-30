@@ -22,7 +22,7 @@ from .constants import (
     FORMAT_SETTINGS,
 )
 
-from .core.common import get_active_job, reset_channels_logic, tag_redraw_view3d
+from .core.common import reset_channels_logic, tag_redraw_view3d
 import logging
 
 logger = logging.getLogger(__name__)
@@ -80,40 +80,34 @@ def _find_item_by_identifier(items, identifier):
 
 def get_channel_source_items(self, context):
     """Safely retrieve available channels for custom source selection."""
-    if not context or not getattr(context, "scene", None):
+    owner = getattr(getattr(self, "id_data", None), "BakeJobs", None)
+    if owner is None:
         return [("NONE", "None", "No enabled channels available", "NONE", 0)]
 
-    scene = context.scene
-    if not hasattr(scene, "BakeJobs") or not scene.BakeJobs.jobs:
-        return [("NONE", "None", "No enabled channels available", "NONE", 0)]
-
-    bj = scene.BakeJobs
-    job = get_active_job(bj, sync_index=False)
-
-    if job is None:
-        return [("NONE", "None", "No enabled channels available", "NONE", 0)]
-
-    try:
+    items = [("NONE", "None", "No source", "NONE", 0)]
+    for job in owner.jobs:
         setting = job.setting
-
-        items = [("NONE", "None", "No source", "NONE", 0)]
+        current_custom = next(
+            (
+                chan for chan in job.custom_bake_channels
+                if any(getattr(chan, f"{key}_settings") == self for key in ("r", "g", "b", "a", "bw"))
+            ),
+            None,
+        )
+        if self != setting and current_custom is None:
+            continue
+        selection_keys = ("source",) if current_custom else ("pack_r", "pack_g", "pack_b", "pack_a")
+        saved_values = {self.get(key) for key in selection_keys}
         for i, c in enumerate(setting.channels):
-            if c.enabled:
+            if c.enabled or i + 1 in saved_values:
                 items.append(
                     (c.id, c.name, f"Use {c.name} result as source", "NONE", i + 1)
                 )
 
-        # Prevent self-reference
-        current_custom_name = None
-        for chan in job.custom_bake_channels:
-            if any(getattr(chan, f"{s}_settings") == self for s in ["r", "g", "b", "a", "bw"]):
-                current_custom_name = chan.name
-                break
-
         base_len = len(setting.channels) + 1
         for i, c in enumerate(job.custom_bake_channels):
             # Self-reference filter
-            if current_custom_name and c.name == current_custom_name:
+            if c == current_custom:
                 continue
 
             identifier = f"BT_CUSTOM_{c.name}"
@@ -127,10 +121,8 @@ def get_channel_source_items(self, context):
                 )
             )
 
-        return items
-    except (AttributeError, RuntimeError, TypeError) as e:
-        logger.debug(f"Error getting channel sources: {e}")
-        return [("NONE", "None", "No enabled channels available", "NONE", 0)]
+        break
+    return items
 
 
 def get_valid_depths(self, context):
@@ -255,6 +247,8 @@ def update_preview(self, context):
     """Trigger real-time viewport preview when toggled."""
     from .core import shading
 
+    if context.scene and context.scene.is_baking:
+        return
     # 'self' here is the BakeJobSetting group
     objs = [o.bakeobject for o in self.bake_objects if o.bakeobject]
 
@@ -641,6 +635,9 @@ class BakeResultSettings(bpy.types.PropertyGroup):
 def update_library_preset(self, context):
     """Load the selected preset from the library."""
     if self.library_preset == "NONE":
+        return
+    if self.id_data.is_baking:
+        self.library_preset = "NONE"
         return
 
     path = bpy.path.abspath(self.library_preset)

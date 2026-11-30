@@ -13,6 +13,7 @@ bl_info = {
 
 # Standard library
 import logging
+from contextlib import ExitStack
 
 # Third-party (Blender)
 import bpy
@@ -132,15 +133,7 @@ def get_classes():
     return classes
 
 
-class _RegistryState:
-    """Encapsulates mutable module-level state for safe register/unregister."""
-
-    def __init__(self):
-        self.classes_to_register: list = []
-        self.addon_keymaps: list = []
-
-
-registry = _RegistryState()
+_registration = None
 
 
 def menu_func_quick_bake(self, context):
@@ -149,140 +142,81 @@ def menu_func_quick_bake(self, context):
 
 
 def register():
-    registry.classes_to_register = get_classes()
-
-    for cls in registry.classes_to_register:
-        try:
+    global _registration
+    if _registration is not None:
+        return
+    with ExitStack() as registration:
+        for cls in get_classes():
             bpy.utils.register_class(cls)
-        except Exception as e:
-            logger.error(f"Failed to register class {cls.__name__}: {e}")
+            registration.callback(bpy.utils.unregister_class, cls)
 
-    bpy.types.Object.bake_map_index = props.IntProperty(
-        default=0, min=0, name="Texture set index"
-    )
+        _register_properties(registration)
+        menu = bpy.types.VIEW3D_MT_object_context_menu
+        menu.append(menu_func_quick_bake)
+        registration.callback(menu.remove, menu_func_quick_bake)
 
-    bpy.types.Scene.BakeJobs = props.PointerProperty(type=prop_module.BakeJobs)
-
-    bpy.types.Scene.baked_image_results = props.CollectionProperty(
-        type=prop_module.BakedImageResult,
-        name="Baked Image Results",
-        description="List of baked image results with metadata",
-    )
-    bpy.types.Scene.baked_image_results_index = props.IntProperty(
-        name="Index for baked image results",
-        default=-1,
-        description="Currently selected index in the baked image results list",
-    )
-
-    # Progress and Status
-    bpy.types.Scene.is_baking = props.BoolProperty(name="Is Baking", default=False)
-    bpy.types.Scene.bake_progress = props.FloatProperty(
-        name="Progress", default=0.0, min=0.0, max=100.0, subtype="PERCENTAGE"
-    )
-    bpy.types.Scene.bake_status = props.StringProperty(name="Status", default="Idle")
-    bpy.types.Scene.bake_error_log = props.StringProperty(name="Error Log", default="")
-
-    # Test Feedback
-    bpy.types.Scene.last_test_info = props.StringProperty(
-        name="Last Test Info", default=""
-    )
-    bpy.types.Scene.test_pass = props.BoolProperty(name="Test Passed", default=False)
-
-    # Crash Recovery Cache
-    bpy.types.Scene.baketool_has_crash_record = props.BoolProperty(
-        name="Has Crash Record", default=False
-    )
-    bpy.types.Scene.baketool_crash_data_cache = props.StringProperty(
-        name="Crash Data Cache", default=""
-    )
-
-    # Add to Object Context Menu
-    bpy.types.VIEW3D_MT_object_context_menu.append(menu_func_quick_bake)
-
-    # Register Auto Load Handler
-    for handler_cls in (
-        preset_handler.AutoLoadHandler,
-        preset_handler.UpdateCrashCacheHandler,
-        preset_handler.RestorePreviewMaterialsHandler,
-    ):
-        try:
+        for handler_cls in (
+            preset_handler.AutoLoadHandler,
+            preset_handler.UpdateCrashCacheHandler,
+            preset_handler.RestorePreviewMaterialsHandler,
+        ):
             handler_cls.register()
-        except Exception as e:
-            logger.error(f"Failed to register handler {handler_cls.__name__}: {e}")
+            registration.callback(handler_cls.unregister)
 
-    # Create keymap
-    wm = bpy.context.window_manager
-    kc = wm.keyconfigs.addon
-    if kc:
-        km = kc.keymaps.new(name="Object Mode")
-        kmi = km.keymap_items.new("wm.call_panel", "B", "PRESS", ctrl=True, shift=True)
-        kmi.properties.name = "BAKE_PT_BakePanel"
-        registry.addon_keymaps.append((km, kmi))
-    # Create translations
-    # Register all loaded languages using the package name as the context/domain
-    bpy.app.translations.register(__name__, translations.translation_dict)
+        wm = bpy.context.window_manager
+        kc = wm.keyconfigs.addon if wm else None
+        if kc:
+            km = kc.keymaps.new(name="Object Mode")
+            kmi = km.keymap_items.new("wm.call_panel", "B", "PRESS", ctrl=True, shift=True)
+            registration.callback(km.keymap_items.remove, kmi)
+            kmi.properties.name = "BAKE_PT_BakePanel"
+        bpy.app.translations.register(__name__, translations.translation_dict)
+        registration.callback(bpy.app.translations.unregister, __name__)
+        _registration = registration.pop_all()
+
+
+def _register_properties(registration):
+    bpy.types.Object.bake_map_index = props.IntProperty(default=0, min=0, name="Texture set index")
+    registration.callback(delattr, bpy.types.Object, "bake_map_index")
+    scene_properties = {
+        "BakeJobs": props.PointerProperty(type=prop_module.BakeJobs),
+        "baked_image_results": props.CollectionProperty(
+            type=prop_module.BakedImageResult,
+            name="Baked Image Results",
+            description="List of baked image results with metadata",
+        ),
+        "baked_image_results_index": props.IntProperty(
+            name="Index for baked image results",
+            default=-1,
+            description="Currently selected index in the baked image results list",
+        ),
+        "is_baking": props.BoolProperty(name="Is Baking", default=False, options={"SKIP_SAVE"}),
+        "bake_progress": props.FloatProperty(
+            name="Progress", default=0.0, min=0.0, max=100.0, subtype="PERCENTAGE"
+        ),
+        "bake_status": props.StringProperty(name="Status", default="Idle"),
+        "bake_error_log": props.StringProperty(name="Error Log", default=""),
+        "last_test_info": props.StringProperty(name="Last Test Info", default=""),
+        "test_pass": props.BoolProperty(name="Test Passed", default=False),
+        "baketool_has_crash_record": props.BoolProperty(name="Has Crash Record", default=False),
+        "baketool_crash_data_cache": props.StringProperty(name="Crash Data Cache", default=""),
+    }
+    for name, prop in scene_properties.items():
+        setattr(bpy.types.Scene, name, prop)
+        registration.callback(delattr, bpy.types.Scene, name)
 
 
 def unregister():
-    # 1. Register Translations was last, so Unregister Translations is first
-    bpy.app.translations.unregister(__name__)
-
-    # 2. Keymaps
-    for km, kmi in registry.addon_keymaps:
-        km.keymap_items.remove(kmi)
-    registry.addon_keymaps.clear()
-
-    # 3. Handlers
-    preset_handler.AutoLoadHandler.unregister()
-    preset_handler.UpdateCrashCacheHandler.unregister()
-    preset_handler.RestorePreviewMaterialsHandler.unregister()
-
-    # 4. Menus
-    bpy.types.VIEW3D_MT_object_context_menu.remove(menu_func_quick_bake)
-
-    # 5. Properties
-    if hasattr(bpy.types.Object, "bake_map_index"):
-        del bpy.types.Object.bake_map_index
-
-    if hasattr(bpy.types.Scene, "BakeJobs"):
-        del bpy.types.Scene.BakeJobs
-    if hasattr(bpy.types.Scene, "baked_image_results"):
-        del bpy.types.Scene.baked_image_results
-    if hasattr(bpy.types.Scene, "baked_image_results_index"):
-        del bpy.types.Scene.baked_image_results_index
-
-    if hasattr(bpy.types.Scene, "is_baking"):
-        del bpy.types.Scene.is_baking
-    if hasattr(bpy.types.Scene, "bake_progress"):
-        del bpy.types.Scene.bake_progress
-    if hasattr(bpy.types.Scene, "bake_status"):
-        del bpy.types.Scene.bake_status
-    if hasattr(bpy.types.Scene, "bake_error_log"):
-        del bpy.types.Scene.bake_error_log
-
-    if hasattr(bpy.types.Scene, "last_test_info"):
-        del bpy.types.Scene.last_test_info
-    if hasattr(bpy.types.Scene, "test_pass"):
-        del bpy.types.Scene.test_pass
-    if hasattr(bpy.types.Scene, "baketool_has_crash_record"):
-        del bpy.types.Scene.baketool_has_crash_record
-    if hasattr(bpy.types.Scene, "baketool_crash_data_cache"):
-        del bpy.types.Scene.baketool_crash_data_cache
-
-    # 6. Classes (Registered first, unregister last)
-    for cls in reversed(registry.classes_to_register):
-        try:
-            bpy.utils.unregister_class(cls)
-        except Exception as e:
-            logger.error(f"Failed to unregister class {cls.__name__}: {e}")
-
-    # Cleanup Previews (Side effect)
+    global _registration
+    registration, _registration = _registration, None
+    if registration is None:
+        return
+    from .core import thumbnail_manager
     try:
-        from .core import thumbnail_manager
-
-        thumbnail_manager.clear_all_previews()
-    except Exception as e:
-        logger.warning(f"Failed to clear previews during unregister: {e}")
+        preset_handler.RestorePreviewMaterialsHandler.restore_materials()
+    finally:
+        with registration:
+            thumbnail_manager.clear_all_previews()
 
 
 if __name__ == "__main__":

@@ -178,6 +178,7 @@ class PropertyIO:
     def from_dict(self, prop_group, data, clear_collection=True):
         """Write dictionary data to PropertyGroup recursively."""
         if not isinstance(data, dict):
+            self.stats['error'] += 1
             logger.debug(f"FromDict aborted: Input data is not a dictionary (got {type(data).__name__})")
             return
 
@@ -186,6 +187,14 @@ class PropertyIO:
 
         valid_keys = set(p.identifier for p in prop_group.bl_rna.properties)
         processed_data = data.copy()
+        deferred_pack = {}
+        setting = processed_data.get("setting")
+        if isinstance(setting, dict) and "custom_bake_channels" in processed_data:
+            setting = setting.copy()
+            for key in ("pack_r", "pack_g", "pack_b", "pack_a"):
+                if key in setting:
+                    deferred_pack[key] = setting.pop(key)
+            processed_data["setting"] = setting
         for old_key, new_path in PRESET_MIGRATION_MAP.items():
             if old_key in data and old_key not in valid_keys:
                 val = processed_data.pop(old_key)
@@ -198,11 +207,17 @@ class PropertyIO:
                 self._set_nested_attr(prop_group, new_path, val)
 
         items = list(processed_data.items())
-        items.sort(
-            key=lambda item: isinstance(
-                prop_group.bl_rna.properties[item[0]], bpy.types.CollectionProperty
-            ) if item[0] in valid_keys else False
-        )
+        def assignment_order(item):
+            key = item[0]
+            if key in {"pack_r", "pack_g", "pack_b", "pack_a"}:
+                return 3
+            if key == "custom_bake_channels":
+                return 2
+            return int(key in valid_keys and isinstance(
+                prop_group.bl_rna.properties[key], bpy.types.CollectionProperty
+            ))
+
+        items.sort(key=assignment_order)
         for key, val in items:
             if key not in valid_keys:
                 self.stats['skipped_match'] += 1
@@ -219,8 +234,15 @@ class PropertyIO:
                     if isinstance(val, list):
                         if clear_collection:
                             target_collection.clear()
-                        for item_data in val:
-                            new_item = target_collection.add()
+                        start = len(target_collection)
+                        for _ in val:
+                            target_collection.add()
+                        if key == "custom_bake_channels":
+                            for index, item_data in enumerate(val, start):
+                                if isinstance(item_data, dict) and "name" in item_data:
+                                    target_collection[index].name = item_data["name"]
+                        for index, item_data in enumerate(val, start):
+                            new_item = target_collection[index]
                             self.from_dict(new_item, item_data, clear_collection)
                     else:
                         self.stats['error'] += 1
@@ -241,6 +263,10 @@ class PropertyIO:
                             self.from_dict(target_pointer, val, clear_collection)
                         else:
                             self.stats['error'] += 1
+                    elif val is None:
+                        setattr(prop_group, key, None)
+                    else:
+                        self.stats['error'] += 1
 
                 else:
                     if prop_def.is_readonly:
@@ -250,9 +276,11 @@ class PropertyIO:
                     setattr(prop_group, key, val)
                     self.stats['loaded'] += 1
 
-            except (AttributeError, TypeError, ValueError) as e:
+            except (AttributeError, TypeError, ValueError, RuntimeError) as e:
                 self.stats['error'] += 1
                 logger.debug(f"FromDict: Failed to load property '{key}' in {type(prop_group).__name__}: {e}")
+        if deferred_pack:
+            self.from_dict(prop_group.setting, deferred_pack, clear_collection)
 
     def _serialize_id_pointer(self, value):
         """Serialize Blender ID pointers by stable type/name reference."""
@@ -333,35 +361,78 @@ class PropertyIO:
                 f"Errors: {self.stats['error']}")
 
 
-def load_preset_into_jobs_manager(jobs_manager, data, clear_existing=True):
+def load_preset_into_jobs_manager(jobs_manager, data, clear_existing=True, replace_index=None):
     """Load either a BakeJobs snapshot or a single BakeJob preset.
 
     The UI exposes single-job export/import, while startup/library loading works
     at the BakeJobs level. Accept both shapes so exported presets remain reusable.
     """
-    if not isinstance(data, dict) or not hasattr(jobs_manager, "jobs"):
+    if not isinstance(data, dict) or jobs_manager.id_data.is_baking:
         return False
 
-    io = PropertyIO()
-
-    if isinstance(data.get("jobs"), list):
-        io.from_dict(jobs_manager, data, clear_collection=clear_existing)
-        if jobs_manager.jobs:
-            jobs_manager.job_index = min(
-                max(jobs_manager.job_index, 0), len(jobs_manager.jobs) - 1
-            )
-        return True
-
-    job_like_keys = {"setting", "custom_bake_channels", "name", "enabled"}
-    if not any(key in data for key in job_like_keys):
+    job_keys = {"setting", "custom_bake_channels", "name", "enabled"}
+    snapshot = "jobs" in data
+    payloads = data["jobs"] if snapshot else [data]
+    if not isinstance(payloads, list) or any(
+        not isinstance(payload, dict) or not job_keys.intersection(payload)
+        for payload in payloads
+    ):
+        return False
+    if replace_index is not None and (snapshot or not 0 <= replace_index < len(jobs_manager.jobs)):
         return False
 
-    if clear_existing:
-        jobs_manager.jobs.clear()
+    # Stage in the owning RNA collection so dynamic enums resolve against
+    # the new job, without replacing any existing data until validation passes.
+    from .core.shading import remove_preview
 
-    job = jobs_manager.jobs.add()
-    io.from_dict(job, data, clear_collection=clear_existing)
-    jobs_manager.job_index = len(jobs_manager.jobs) - 1
+    io = PropertyIO(exclude_props={"use_preview", "library_preset"})
+    jobs = jobs_manager.jobs
+    start = len(jobs)
+    manager_snapshot = {}
+    try:
+        for payload in payloads:
+            job = jobs.add()
+            if replace_index is not None:
+                io.from_dict(job, io.to_dict(jobs[replace_index]))
+            io.from_dict(job, payload)
+        index = data.get("job_index", 0) if snapshot else len(jobs) - 1
+        if io.stats["error"] or not isinstance(index, int):
+            raise ValueError(io.report_stats())
+        if snapshot:
+            settings = {key: value for key, value in data.items() if key not in {"jobs", "job_index"}}
+            if settings:
+                manager_snapshot = {
+                    key: value for key, value in io.to_dict(jobs_manager).items()
+                    if key in settings
+                }
+                io.from_dict(jobs_manager, settings)
+                if io.stats["error"]:
+                    raise ValueError(io.report_stats())
+    except (TypeError, ValueError, RuntimeError) as error:
+        if manager_snapshot:
+            io.from_dict(jobs_manager, manager_snapshot)
+        while len(jobs) > start:
+            jobs.remove(len(jobs) - 1)
+        logger.warning("Preset rejected: %s", error)
+        return False
+
+    if replace_index is not None:
+        for entry in jobs[replace_index].setting.bake_objects:
+            remove_preview(entry.bakeobject)
+        jobs.remove(replace_index)
+        jobs.move(len(jobs) - 1, replace_index)
+        index = replace_index
+    elif clear_existing:
+        for old_job in list(jobs)[:start]:
+            for entry in old_job.setting.bake_objects:
+                remove_preview(entry.bakeobject)
+        for old_index in reversed(range(start)):
+            jobs.remove(old_index)
+        if not snapshot:
+            index = 0
+    elif snapshot:
+        index += start
+    jobs_manager.job_index = max(0, min(index, len(jobs) - 1))
     return True
 
 
@@ -482,23 +553,10 @@ class RestorePreviewMaterialsHandler:
     @staticmethod
     @persistent
     def restore_materials(dummy=None):
-        for obj in bpy.data.objects:
-            if obj.type != "MESH":
-                continue
-            orig_mat_name = obj.get("_bt_orig_mat_name")
-            if not orig_mat_name:
-                continue
-            orig_mat = bpy.data.materials.get(orig_mat_name)
-            if orig_mat:
-                obj.active_material = orig_mat
-            del obj["_bt_orig_mat_name"]
+        from .core.shading import remove_preview
 
-        mat = bpy.data.materials.get(SYSTEM_NAMES["PREVIEW_MAT"])
-        if mat and mat.users == 0:
-            try:
-                bpy.data.materials.remove(mat)
-            except (ReferenceError, RuntimeError):
-                pass
+        for obj in bpy.data.objects:
+            remove_preview(obj)
 
     @classmethod
     def register(cls):

@@ -44,13 +44,44 @@ class SuiteShading(unittest.TestCase):
         shading.apply_preview(self.obj, ms)
         new_mat = self.obj.data.materials[0]
         self.assertNotEqual(new_mat.name, orig_name)
-        self.assertEqual(self.obj["_bt_orig_mat_name"], orig_name)
+        self.assertEqual(self.obj["_bt_preview_original"], orig_mat)
 
         # 2. Remove
         shading.remove_preview(self.obj)
         restored_mat = self.obj.data.materials[0]
         self.assertEqual(restored_mat.name, orig_name)
-        self.assertNotIn("_bt_orig_mat_name", self.obj)
+        self.assertNotIn("_bt_preview_slot", self.obj)
+
+    def test_preview_preserves_user_material_with_reserved_name(self):
+        user_material = bpy.data.materials.new(shading.PREVIEW_MAT_NAME)
+        user_material.use_nodes = True
+        user_material.node_tree.nodes.new("ShaderNodeValue").name = "User source"
+        shading.apply_preview(self.obj, MockSetting())
+        self.assertNotEqual(self.obj.active_material, user_material)
+        shading.remove_preview(self.obj)
+        self.assertIn("User source", user_material.node_tree.nodes)
+
+    def test_export_only_preserves_previous_result(self):
+        from unittest.mock import patch
+        from .helpers import JobBuilder
+        from ..core.bake_types import BakeTask
+        from ..core.engine import BakeStepRunner, ModelExporter
+
+        job = JobBuilder("Export only").job
+        job.setting.export_model = job.setting.use_external_save = True
+        image = bpy.data.images.new("ExportTexture", 2, 2)
+        images = {"color": image}
+        previous = shading.apply_baked_result(bpy.context, self.obj, images, job.setting, "Prior")
+        previous["user_edit"] = True
+        mesh = previous.data
+        task = BakeTask([self.obj], [], self.obj, "Prior", "Prior")
+        count = len(bpy.data.objects)
+        with patch.object(ModelExporter, "export", return_value=False) as export:
+            self.assertFalse(BakeStepRunner(bpy.context)._handle_post_bake(job, task, images, None))
+            self.assertNotEqual(export.call_args.args[1], previous)
+        self.assertEqual(len(bpy.data.objects), count)
+        self.assertEqual(previous.data, mesh)
+        self.assertTrue(previous["user_edit"])
 
     def test_remove_preview_cleans_up_temp_material(self):
         """Verify that remove_preview deletes the temporary material if it's unused."""

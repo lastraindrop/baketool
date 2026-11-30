@@ -15,8 +15,8 @@
 
 - 确认无 bare `except:` 子句残留（应已清零）。
 - 确认核心烘焙、数据和资源路径的 `except Exception` 已收紧为具体类型；仅插件注册/注销等顶层隔离边界可保留带日志的广泛捕获，并应有明确理由。
-- 确认模块级可变状态已封装（`_RegistryState` / `_preview_collections`）。
-- 确认 `cleanup.py` operator 前缀统一为 `baketool.`。
+- 确认注册生命周期使用 `ExitStack`：中途失败会回滚本次已完成步骤。
+- 确认 `cleanup.py` operator 前缀统一为 `baketool.`，且只删除带 `is_bt_temp` 标记的共享临时资源。
 - 确认所有临时场景设置修改通过 `SceneSettingsContext` 管理。
 - 确认无孤儿 operator（`bl_idname` 已声明但无任何 UI/菜单/快捷键引用）——此类 operator 会注册进 Blender 却永远不可达。
 - 确认无"已声明、未接线"的死链功能（函数与 UI 存在但调用链断裂，如预设缩略图加载曾从未被调用）。
@@ -103,7 +103,7 @@ python automation/multi_version_test.py --verification
 - UDIM 模式基础验证
 - 节点烘焙
 - 导出联动
-- 崩溃恢复提示与清理入口（`Baked Results` 面板底部的 `Clean Up Bake Junk` 按钮）
+- 中断诊断与清理入口：不按旧队列索引续跑，`Clean Up Bake Junk` 只清除可确认属于插件的临时资源
 - `Run Safety Audit` 返回隔离测试摘要，且不会把当前交互式会话改乱
 - headless CLI 运行已保存 Job
 
@@ -130,7 +130,7 @@ python automation/build_release_zip.py
 
 这样可以稳定排除 `.venv/`、`test_output/`、`docs/legacy/` 等本地或验证期内容；发布包会保留 `automation/cli_runner.py`、`automation/headless_bake.py`、`test_cases/` **以及 `dev_tools/`**（`suite_localization` 的直接依赖，缺失会导致打包后的 Run Safety Audit 报导入错误），以支持 Debug 模式下的 `Run Safety Audit` 与文档中的 headless CLI。此收录关系由 `suite_extension_validation.test_release_zip_includes_audit_dependencies` 固化为回归测试。
 
-**解压包级验证（强制，2026-09-11 起）**：发布质量以解压后的 ZIP 为准，不以源码目录为准——两者可能因打包规则漂移而不一致。生成 ZIP 后必须：
+**解压包级验证（强制，2026-09-11 起）**：发布质量以解压后的 ZIP 为准，不以源码目录为准——两者可能因打包规则漂移而不一致。历史审查报告（`docs/RELEASE_AUDIT_*.md`）保留在仓库作为记录，但不进入发布包。生成 ZIP 后必须：
 
 ```bash
 # 1. 官方元数据校验
@@ -141,7 +141,7 @@ blender -b --factory-startup --python-exit-code 1 \
   --python <解压目录>/baketool/automation/cli_runner.py -- --suite all
 ```
 
-源码目录全绿 + 解压包 159/162（如曾有）这类结果都不得放行；两项验证均为硬性门槛。
+源码目录全绿但解压包有任一项失败时不得放行；两项验证均为硬性门槛。报告中的测试总数以当次实际运行结果为准，不沿用历史数字。
 
 ## 9. 发布说明
 

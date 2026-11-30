@@ -16,7 +16,8 @@ for path in (addon_parent, addon_dir):
 
 try:
     import baketool
-    from baketool.core.engine import JobPreparer, BakeStepRunner
+    from baketool.core.engine import JobPreparer
+    from baketool.core.execution import run_synchronously
 except ImportError:
     print("Error: Could not import BakeNexus core. Ensure the script is inside the addon or path is correct.")
     sys.exit(1)
@@ -85,26 +86,16 @@ def main():
     print(f"BakeNexus CLI: Starting {len(jobs_to_run)} jobs...")
 
     # Execution Queue using standard preparer
-    queue = JobPreparer.prepare_execution_queue(bpy.context, jobs_to_run)
+    errors = []
+    queue = JobPreparer.prepare_execution_queue(bpy.context, jobs_to_run, errors=errors)
 
     if not queue:
         print("Preparation failed. Check logs.")
         return False
 
-    # Run steps without modal operator (synchronous)
-    runner = BakeStepRunner(bpy.context)
-    failed_steps = 0
-    for i, step in enumerate(queue):
-        base_name = getattr(getattr(step, "task", None), "base_name", f"Step {i+1}")
-        print(f"[{i+1}/{len(queue)}] Baking: {base_name}")
-        try:
-            runner.run(step, queue_idx=i)
-        except (RuntimeError, AttributeError) as exc:
-            failed_steps += 1
-            print(f"[{i+1}/{len(queue)}] FAILED: {exc}")
-
-    if failed_steps:
-        print(f"BakeNexus CLI: Finished with {failed_steps}/{len(queue)} failures.")
+    if not run_synchronously(bpy.context, queue, errors):
+        for error in errors:
+            print(f"BakeNexus CLI: {error}", file=sys.stderr)
         return False
 
     print("BakeNexus CLI: Finished.")

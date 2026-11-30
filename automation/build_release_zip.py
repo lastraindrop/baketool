@@ -56,7 +56,6 @@ DOC_FILES = [
     "docs/RELEASE_CHECKLIST.md",
     "docs/task.md",
     "docs/PRE_RELEASE_REVIEW.md",
-    "docs/RELEASE_AUDIT_2026-09-11.md",
     "docs/dev/DEVELOPER_GUIDE.md",
     "docs/dev/AUTOMATION_REFERENCE.md",
     "docs/dev/ECOSYSTEM_GUIDE.md",

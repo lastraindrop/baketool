@@ -2,6 +2,45 @@
 
 本文件记录 BakeNexus 在正式发布前的主要版本变化。/This file records major version changes before official release.
 
+## 1.0.0 - 2026-12-01
+### 发布前二次独立审计整改：资源所有权、成功语义与发布链 / Second Independent Audit: Ownership, Success Semantics & Release Chain
+
+依据 `docs/RELEASE_AUDIT_2026-11-30.md`，按 `docs/RELEASE_REMEDIATION_PLAN.md` 的五个批次实施。
+
+#### 数据保护 / Data Protection
+- **ID 属性不再按名复用**：名称冲突时由 Blender 分配唯一名并记录实际名字，handler 只删除本次创建的属性（`core/math_utils.py`、`core/engine.py`）。
+- **预览材质不再覆盖同名用户材质**：预览使用新建的临时材质，按对象材质槽位记录原材质，恢复时只处理该槽；共享 mesh 的数据槽不启用预览（`core/shading.py`）。
+- **保护图由 handler 持有**：不再按 `BT_Protection_Dummy` 全局查找和清理；执行失败时退出清理也不会触碰用户同名图像（`core/node_manager.py`）。
+- **紧急清理收紧**：只删除带 `is_bt_temp` 标记的临时节点和未被引用且带标记的图像；烘焙期间禁用；不再按名字删除 UV 层、属性或同前缀用户图像（`core/cleanup.py`）。
+- **仅导出不再删除持久结果**：临时导出对象与持久结果分流创建，临时对象/独立 mesh/本次材质在 `finally` 释放（`core/engine.py`、`core/shading.py`）。
+- **无效预设原子失败**：先检查 payload 结构与值，失败时移除暂存 job 且保留原 jobs/index；`clear_state` 不再删除其他实例记录（`preset_handler.py`、`state_manager.py`）。
+- **保存取消不再退出**：仅当所有请求成功且 `save_mainfile()` 返回 `FINISHED` 时才允许 `save_and_quit`。
+
+#### 执行语义 / Execution Semantics
+- **统一成功判定**：runner 记录通道、打包、保存和导出的失败；模态、API、CLI 共用 `run_synchronously`，部分失败保留成功产物并按失败处理；CLI 非零退出（`core/engine.py`、`core/execution.py`、`core/api.py`、`automation/headless_bake.py`）。
+- **预览后启动**：准备阶段在捕获材质前恢复预览，避免失效材质引用进入队列。
+- **动画收尾**：不再写只读 `Image.frame_duration`；静态序列完成后切换为 `FILE` 并重载；批次结束恢复原帧与 subframe。
+- **模型导出**：检查格式操作符返回集合；不支持应用/导出的组合在准备阶段拒绝。
+- **节点烘焙**：缺少输出节点、操作符取消或保存失败分别返回失败，不再登记假结果。
+
+#### 图像与多作业 / Images & Multi-Job
+- **外存像素保留**：静态结果保存后切换为 `FILE` 并可重载，不再依赖已被 `buffers_free()` 清空的 `GENERATED` 缓冲（`core/execution.py`）。
+- **色彩管理固定**：`save_image` 保存时临时固定 Standard/无 look/曝光 0/伽马 1，数据图数值不随用户视图变换变化；保存副本不覆盖 Image 原路径（`core/image_manager.py`）。
+- **导出统一编码**：单图与批量导出复用 `save_image`，批量导出现在遵循结果设置中的位深/通道/质量。
+- **通道来源归属**：`get_channel_source_items` 从设置所属 Job 收集来源，切换面板选中项不再清空其他作业的 `pack_*`（`property.py`、`preset_handler.py`）。
+- **UDIM**：`udim_utils` 使用面覆盖裁剪检测 tile，边界点不再误算；`api.get_udim_tiles` 返回全部 tile；单 mesh 多 tile 直接烘焙经逐 tile 像素验证；多对象 UDIM 与多 tile 后处理在准备阶段拒绝。
+
+#### 发布链 / Release Chain
+- **注册回滚**：`__init__.py` 用 `ExitStack` 记录每个成功步骤，中途失败逆序撤销。
+- **自检与 CI**：`Run Safety Audit` 与 `multi_version_test.py` 共用 `summarize_cli_result`（有效报告、非零总数、无失败/错误）；CI verify 校验预期版本全集，语法检查逐文件返回失败。
+- **发布包容积**：历史审查报告不再打入发布包；打包脚本列表同步移除。
+- **翻译**：词典更新为 458 键，0 缺失 0 过期（新增两条扩展名/重启提示）。
+
+#### 验证 / Verification
+- 5 版本（3.3.21 / 3.6.23 / 4.2.14 / 4.5.3 / 5.0.1）：173 项测试 0 失败 0 错误；3.3.21 跳过 6 项、3.6.23 跳过 5 项（tomllib 与 tiled 像素检测的版本差异）。
+- 发布候选 69 文件：官方 `extension validate` 通过；解压后独立运行 173/173。
+- 隔离桌面实测：安装、禁用/启用、旧版预设加载、预览→取消→重试、像素、单图导出、保存并重开工程。
+
 ## 1.0.0 - 2026-09-11
 ### 发布前独立审计修复：数据保护、输出正确性与入口一致性 / Pre-release Independent Audit Fixes: Data Protection, Output Correctness & Entry Consistency
 

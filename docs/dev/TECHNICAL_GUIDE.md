@@ -176,11 +176,11 @@ BakeStepRunner._handle_save() → image_manager.save_image()   # 格式参数（
 
 ---
 
-## 6. 崩溃恢复与状态缓存 (Crash Recovery & State Caching)
+## 6. 烘焙诊断与状态缓存 (Bake Diagnostics & State Caching)
 
-### 6.1 崩溃恢复机制
+### 6.1 会话诊断
 
-BakeNexus 通过 `state_manager.py` 的 `BakeStateManager` 实现了轻量级崩溃恢复：
+`state_manager.py` 的 `BakeStateManager` 记录当前进程的烘焙状态。程序不使用旧记录自动续跑：
 
 ```
 烘焙开始 → start_session() → 写入 {tempdir}/sbt_last_session_<PID>.json
@@ -192,13 +192,13 @@ BakeNexus 通过 `state_manager.py` 的 `BakeStateManager` 实现了轻量级崩
 正常结束 → finish_session() → 删除本实例 JSON + 重置 UI
 ```
 
-**多实例隔离（1.0.0 收尾加固）**：会话文件按进程 PID 命名（`sbt_last_session_<PID>.json`）。`has_crash_record()` / `read_log()` / `clear_state()` 通过 `SESSION_FILE_GLOB = "sbt_last_session*.json"` 前缀扫描所有实例的文件（按 mtime 新者优先），因此：并行运行的多个 Blender 互不覆盖彼此的记录；新实例仍能发现旧实例崩溃留下的记录；`finish_session()` 只清理本实例文件（不打断并行会话），`clear_state()`（用户主动清理）删除全部。该机制取代了 1.0.0 早期的单一固定文件名 `sbt_last_session.json`。
+**多实例隔离**：读取和清理只访问本进程的 `sbt_last_session_<PID>.json`。不根据文件名扫描、认领或删除其他实例的诊断；不保证新进程能看到旧实例的记录。
 
 **持久化内容**：`status`, `start_time`, `job_name`, `total_steps`, `current_step`, `current_queue_idx`, `current_object`, `current_channel`, `last_error`
 
-**检测逻辑**：`has_crash_record()` glob 会话文件 → 若存在说明上次未正常完成 → UI 显示警告
+**检测逻辑**：`has_crash_record()` 仅在本进程有可解析的诊断记录时返回真。
 
-**写入安全**：每次 `_write()` 执行 `f.flush()` + `os.fsync()`，确保断电/进程杀灭时数据已落盘。损坏的 JSON 文件读取返回 `None` 而非崩溃。
+**写入**：`_write()` 尝试 flush 和 fsync；不保证突然中止时文件完整。损坏的 JSON 被忽略。
 
 **生命周期集成**：
 - `BakeModalOperator.init_modal()` → `start_session()`
@@ -215,7 +215,7 @@ BakeNexus 通过 `state_manager.py` 的 `BakeStateManager` 实现了轻量级崩
 - **`read_log()`**：若 `_cached_data` 非空直接返回，否则从磁盘读取并缓存
 - **`finish_session()` / `clear_state()`**：将 `_cached_data` 置 `None` 并删除磁盘文件
 
-此优化在大批量烘焙（如 20+ 通道）场景下消除了 90% 以上的冗余磁盘读取，且不影响崩溃恢复的可靠性——每次关键状态变更仍同步写盘。
+同一实例的后续进度更新复用内存缓存，每次关键状态变更仍同步写盘。
 
 ---
 
@@ -223,18 +223,9 @@ BakeNexus 通过 `state_manager.py` 的 `BakeStateManager` 实现了轻量级崩
 
 为符合 Google Python Style Guide §3.5，BakeNexus 对模块级可变状态进行了封装：
 
-### 7.1 Registry Pattern（`__init__.py`）
+### 7.1 注册生命周期（`__init__.py`）
 
-```python
-class _RegistryState:
-    def __init__(self):
-        self.classes_to_register: list = []
-        self.addon_keymaps: list = []
-
-registry = _RegistryState()
-```
-
-所有 `register()` / `unregister()` 操作通过 `registry.classes_to_register` 和 `registry.addon_keymaps` 访问，避免模块级 `global` 声明和多次注册/注销时的残留风险。
+每个成功步骤将其撤销操作登记到同一个 `ExitStack`。注册途中失败则按逆序撤销本次已完成的操作；全部成功后保存此栈，供禁用插件时使用。
 
 ### 7.2 Private Module State（`thumbnail_manager.py`）
 
@@ -363,7 +354,7 @@ for _fmt, _cfg in FORMAT_SETTINGS.items():
 
 ---
 
-## 10. 发布前独立审计修复轮 (2026-09-11)
+## 10. ???????????? (2026-09-11 / 2026-12-01)
 
 本节完整记录 1.0.0 发布前的独立审计轮：审计如何发现既有 162 项测试没有覆盖的缺陷、修复遵循了哪些新契约、参数一致化与动态对齐如何被强制，以及为避免同类错误而固化的检查单。完整诊断明细（30 组，含逐项文件行号与运行证据）见 `docs/RELEASE_AUDIT_2026-09-11.md`；本节聚焦可复用的工程结论。
 
@@ -440,9 +431,16 @@ for _fmt, _cfg in FORMAT_SETTINGS.items():
 
 1. **bake 设置目标统一**：`SceneSettingsContext("bake", ...)` 的取目标逻辑**必须**复用 `compat.get_bake_settings(scene)`，禁止在 common 里重写版本分支。
    - *失效案例（A08）*：common 自己判断 `is_blender_5()` 才使用 `scene.render.bake`，导致 Blender 4.x 的 `use_pass_direct/indirect/color` 开关被静默丢弃——上下文进入/退出"看起来正常"，但属性从未写进真正的目标。修复后 4.2 复现：上下文内 `use_pass_direct` 实际为 False。
-2. **图像落盘统一走 `save_render`**：格式、位深、颜色模式、质量、编解码由 `scene.render.image_settings`（经 `SceneSettingsContext("image")` 临时接管）驱动。`image.save()` 与场景设置脱钩，是"界面设置真实生效"的反例（A10：请求 16-bit 落盘 8-bit、请求 BW 落盘 RGBA）。验证必须到**文件头级**（PNG IHDR 的 bit depth / color type），交叉改变 buffer 类型与请求参数，单一组合的"碰巧一致"不算证据。
+2. **图像落盘统一走 `save_render`**：格式、位深、颜色模式、质量、编解码由 `scene.render.image_settings`（经 `SceneSettingsContext("image")` 临时接管）驱动，并在同一 `with` 中固定色彩管理（Standard、无 look、曝光 0、伽马 1），使贴图数值不随用户视图变换漂移（2026-12-01 补强）。`image.save()` 与场景设置脱钩，是"界面设置真实生效"的反例（A10：请求 16-bit 落盘 8-bit、请求 BW 落盘 RGBA）。验证必须到**文件头级**（PNG IHDR 的 bit depth / color type），交叉改变 buffer 类型与请求参数，单一组合的"碰巧一致"不算证据。
 3. **通道间输出链接恢复**：`setup_for_pass()` 每个 pass 开始时先移除 Material Output 的当前输入链接，并从 `original_links` 回填用户原始连接——否则前一个 EMIT pass 的临时 Emission 会泄漏进后续原生 pass（A06：EMIT → COMBINED 后输出源仍是 `ShaderNodeEmission`）。
-4. **预览与烘焙互斥**：`use_preview` 开启时，`BakeStepRunner.run()` 在进入烘焙上下文前对任务对象执行 `remove_preview()`；`apply_preview()` 对"当前材质已是预览"的对象直接早退——从预览自身重建会摧毁首次捕获的源节点逻辑（A23）。
+4. **预览与烘焙互斥（2026-12-01 改为队列构建前）**：`JobPreparer._prepare_job()` 在 `TaskBuilder` 捕获材质**之前**对任务对象执行 `remove_preview()`，失败则拒绝该 Job；`apply_preview()` 按对象材质槽位记录原材质，只恢复该槽，并对"当前材质已是预览"的对象直接早退。此前在 runner 运行时才移除，队列已持有被删除的预览材质，导致 `ReferenceError`（O2）。
+
+#### 10.3.6 执行结果与资源所有权（2026-12-01）
+
+1. **单一成功判定**：`BakeStepRunner.run(..., errors=[])` 记录通道取消、打包失败、保存失败和模型导出失败；任何错误或空结果都使该步失败。UI 模态、`core.api.bake()` 与 `headless_bake.py` 共用同一结果，部分失败保留已写出的贴图但不报告全部成功。
+2. **资源只在可证明归属时清理**：ID 属性在创建端返回实际唯一名；保护图由 handler 持有；预览材质按槽位记录；仅导出的临时对象与持久结果分流。共享清理操作符只删除 `is_bt_temp` 标记且未被引用的节点/图像，烘焙期间禁用。
+3. **外存结果可重载**：静态结果保存后切换为 `FILE` 并 `reload()`，不依赖已被 `buffers_free()` 清空的 `GENERATED` 缓冲；序列结果在收尾时统一切换，不写只读的 `Image.frame_duration`。
+4. **UDIM 归属按面覆盖**：`udim_utils.get_tile_coverage()` 将每个多边形按 tile 边界裁剪后累加面积，边界点不再把相邻 tile 算作使用；多对象 UDIM 与多 tile 后处理在准备阶段拒绝。
 
 #### 10.3.4 预设往返与加载顺序
 
@@ -464,22 +462,30 @@ for _fmt, _cfg in FORMAT_SETTINGS.items():
 | `suite_shading.test_apply_preview_skips_if_already_preview`（加强） | 幂等 = 源节点逻辑存活，而非仅材质名不变 |
 | `suite_unit.test_apply_denoise_pixels_modified`（重写） | float 基线；后台模式逐位不变（显式跳过契约） |
 | `suite_ui_logic.test_ui_message_consistency`（收紧） | 消息表只允许有接线消费者的键存在（5 个死键已删） |
-
-另有若干契约（同名数据保护、PNG 文件头、节点烘焙像素、后台不退出等）当前由审计探测脚本验证，**尚未固化为套件**——这是 v1.1 测试扩展的优先项，避免本轮探测能力随临时脚本流失。
+| `suite_cleanup.test_cleanup_preserves_user_data` | 用户同名属性/图像与 fake-user 保护图在自动与手动清理后保留；烘焙期间清理被禁用 |
+| `suite_cleanup.test_failed_registration_rolls_back` | 注册中途失败时撤销本次已完成的类、属性和 handler |
+| `suite_preset.test_failed_preset_preserves_jobs_and_other_jobs_own_their_sources` | 无效预设不改动现有 jobs/index；跨 Job 通道来源互不串扰 |
+| `suite_api.test_bake_trigger_api`（重写） | 有效输入必须成功且输出像素正确，不再把 False 当作通过 |
+| `suite_api.test_udim_api_distinguishes_boundary_from_covered_tile` | 边界点不算 tile，真正跨 tile 才返回第二块 |
+| `suite_shading.test_preview_preserves_user_material_with_reserved_name` / `test_export_only_preserves_previous_result` | 同名用户预览材质不被清空；仅导出不删除上次持久结果 |
+| `suite_production_workflow.test_modal_preview_and_saved_pixels_match` | 预览后真实模态步成功，结果图与磁盘像素一致 |
+| `suite_production_workflow.test_synchronous_partial_bake_preserves_output_but_fails` | 部分失败保留已成功文件但返回失败 |
+| `suite_production_workflow.test_modal_animation_finishes_and_restores_frame` / `test_udim_tiles_contain_distinct_baked_pixels` | 两帧序列收尾恢复原帧且像素不同；两个 tile 内容分别正确 |
+| `suite_production_workflow.test_texture_encoding_is_independent_of_view_transform` | Standard/AgX 与曝光变化不改变贴图回读数值 |
 
 ### 10.4 已知限制（v1.1 明示保留项）
 
-以下问题在审计中确认、经评估后**有意保留**至 v1.1，且已在文档中明示，不构成静默宣称：
+以下问题经评估后**有意保留**至 v1.1，且已在文档中明示，不构成静默宣称：
 
-1. **UDIM 边界与逐 tile 后处理（A17 余项）**：floor 边界使 [0,1] UV 误判出多 tile；numpy custom/PBR/打包不逐 tile 处理；`api.get_udim_tiles` 只收集主导 tile 与命名不符。
-2. **多对象自动应用/导出范围（A18）**：COMBINE/UDIM/SPLIT 模式下 Apply/Export 仅覆盖 `task.active_obj`——这些组合下应关闭 Apply/Export。
+1. **多 tile 后处理（A17 余项）**：检测、边界归属与 `api.get_udim_tiles` 语义已在 2026-12-01 完成；numpy custom/PBR/打包与降噪仍不逐 tile 处理，这些组合在多 tile 下由准备阶段拒绝。
+2. **多对象应用/导出（A18）**：COMBINE/UDIM/SPLIT 与动画不再静默只处理 `active_obj`；这些组合的应用/导出在准备阶段被拒绝，单对象与 SELECT_ACTIVE 保持可用。
 3. **Proximity 笼体语义（A19 余项）**：最近点距离均值，非逐顶点自适应；非均匀缩放法线未做逆转置校验。
-4. **崩溃恢复跨进程归属（A25 余项）**：`bpy.app.tempdir` 按实例隔离时跨进程发现天然失效；共享目录时无 blend 归属区分；真实强杀续跑未在本机验证。
+4. **跨进程恢复（A25 余项）**：2026-12-01 起只保留本进程诊断，不跨进程发现、不按旧索引续跑；如需恢复须单独设计归属并做真实强杀验证。
 5. **交互式降噪的像素级验证（A12 余项）**：后台已显式跳过；交互路径依赖 Viewer 回读，需真实 GUI 会话做像素级确认。
 
-### 10.5 本轮验证结果（基线快照）
+### 10.5 本轮验证结果（2026-12-01 基线快照）
 
-- 5 版本矩阵（3.3.21 / 3.6.23 / 4.2.14 / 4.5.3 / 5.0.1）：162 项，0 失败 0 错误（3.3/3.6 各 5 项预期跳过）。
-- 发布 ZIP（`build_release_zip.py` 随包）官方 extension validate 通过；**解压后**独立运行全套 Safety Audit 162/162——发布质量以解压包为准，不以源码目录为准。
-- 行为复现：节点红常量 `max_red=1.0`；PNG 文件头与请求一致（8/16-bit × RGB/BW 全组合）；预设 `node_group`/`enabled` 保真；同名用户对象 `mesh_replaced=false`；4.2 `use_pass_direct` 上下文内实际生效；后台 `quit_called=false`；临时 UV/节点/相机计数清理前后相等。
-- 静态：全仓 `ruff --select F,E9` 0 项；翻译词典 0 缺失 0 过期；全部 `.py` `py_compile` 通过；运行时代码净增约 90 行（均为失败检查与回滚所需），未新增模块或抽象层。
+- 5 版本矩阵（3.3.21 / 3.6.23 / 4.2.14 / 4.5.3 / 5.0.1）：173 项，0 失败 0 错误（3.3.21 跳过 6、3.6.23 跳过 5）。
+- 发布候选（69 文件）官方 extension validate 通过；**解压后**独立运行全套 Safety Audit 173/173——发布质量以解压包为准，不以源码目录为准。
+- 隔离桌面实测：安装、禁用/启用、旧版预设加载、预览→取消→重试、结果/磁盘像素一致、单图导出、保存并重开。
+- 静态：`ruff --select F,E9` 0 项；翻译词典 458 键 0 缺失 0 过期；全部受控 `.py` 编译通过。

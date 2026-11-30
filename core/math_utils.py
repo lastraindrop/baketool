@@ -99,12 +99,10 @@ def pack_channels_numpy(
         any_packed = False
         for idx, src_img in channel_map.items():
             if not src_img or idx < 0 or idx > 3:
-                continue
+                return False
             src_arr = get_arr(src_img)
-            if src_arr is None:
-                continue
-            if src_arr.shape[0] != num_pixels:
-                continue
+            if src_arr is None or src_arr.shape[0] != num_pixels:
+                return False
             result_arr[:, idx] = src_arr[:, 0]
             any_packed = True
 
@@ -183,9 +181,6 @@ def setup_mesh_attribute(obj, id_type="ELEMENT", start_color=(1, 0, 0, 1), manua
     if id_type == "ELE":
         id_type = "ELEMENT"
     attr_name = f"{SYSTEM_NAMES['ATTR_PREFIX']}{id_type}"
-    if attr_name in obj.data.attributes:
-        return attr_name
-
     current_mode = obj.mode
     if current_mode != "OBJECT":
         bpy.ops.object.mode_set(mode="OBJECT")
@@ -222,11 +217,10 @@ def _setup_material_id_numpy(obj, attr_name, start_color, manual_start, seed):
     obj.data.polygons.foreach_get("loop_total", loop_totals)
     loop_colors = np.repeat(full_palette[mat_indices], loop_totals, axis=0)
 
-    obj.data.attributes.new(name=attr_name, type="BYTE_COLOR", domain="CORNER")
-    attr = obj.data.attributes[attr_name]
+    attr = obj.data.attributes.new(name=attr_name, type="BYTE_COLOR", domain="CORNER")
     attr.data.foreach_set("color", loop_colors.flatten())
 
-    return attr_name
+    return attr.name
 
 
 def _setup_island_id_bmesh(obj, id_type, attr_name, start_color, manual_start, seed):
@@ -244,16 +238,18 @@ def _setup_island_id_bmesh(obj, id_type, attr_name, start_color, manual_start, s
 
         corner_count = len(obj.data.loops)
         loop_colors = np.zeros((corner_count, 4), dtype=np.float32)
+        bm.faces.index_update()
 
         for island_idx, island_faces in enumerate(islands):
             color = palette[island_idx]
             for face in island_faces:
-                for loop in face.loops:
-                    loop_colors[loop.index] = color
+                polygon = obj.data.polygons[face.index]
+                start = polygon.loop_start
+                loop_colors[start:start + polygon.loop_total] = color
 
         attr = obj.data.attributes.new(name=attr_name, type="BYTE_COLOR", domain="CORNER")
         attr.data.foreach_set("color", loop_colors.flatten())
-        return attr_name
+        return attr.name
 
     finally:
         bm.free()

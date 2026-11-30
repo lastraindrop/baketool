@@ -22,7 +22,7 @@
 - **外部审计修复与收尾 (2026-08-17)**：
   - **4 个阻断级缺陷修复**：扩展 ID 统一为 `baketool`（B-01）；中文翻译 locale 迁移 `zh_HANS` 并保留 `zh_CN` 运行时别名（B-02）；移除 5 个无引擎实现的 Mesh 通道与 `height` 孤岛数据（B-03）；发布包补齐 `dev_tools/` 使随包 Safety Audit 可用（B-04）。
   - **防护性测试固化**：新增 `test_channel_pipeline_alignment`（通道必须可达引擎）、`test_manifest_id_matches_addon_directory`（扩展 ID == 打包目录名）、`test_release_zip_includes_audit_dependencies`（打包内容完整性），把本轮教训转化为 161 项测试的常驻闸门。
-  - **多实例安全**：崩溃会话文件按 PID 隔离 + glob 检测，并行 Blender 互不干扰（H-03）；`Clean Up Bake Junk` 补 UI 入口（H-04）。
+  - **多实例隔离**：崩溃会话文件按 PID 隔离，读写只访问本进程记录（H-03，2026-12-01 进一步收紧）；`Clean Up Bake Junk` 补 UI 入口（H-04）。
   - **词典治理**：翻译死键清理 + 新键补齐（468 词条、0 空值），维护流程统一走 `dev_tools/extract_translations.py --sync`。
   - **验证**：5 版本（3.3.21/3.6.23/4.2.14/4.5.3/5.0.1）161 项测试 0 失败 0 错误；发布 ZIP 结构（根目录==id、dev_tools 随包、无泄漏）全项通过。
 
@@ -36,7 +36,7 @@
 
 ## 3. 已完成发布前最终加固 (2026-05-14) ✅
 - **异常安全加固**：全项目 18 处 `except Exception` 收紧为具体异常类型，覆盖 `core/engine.py`、`core/execution.py`、`ops.py`、`property.py`、`automation/*.py` 等 9 个文件。
-- **全局状态封装**：`__init__.py` 引入 `_RegistryState` 类封装 `classes_to_register`/`addon_keymaps`；`thumbnail_manager.py` 的 `preview_collections` 改为模块私有 `_preview_collections`。
+- **全局状态封装**：`thumbnail_manager.py` 的 `preview_collections` 改为模块私有 `_preview_collections`；注册生命周期现由 `ExitStack` 逐项记录并回滚（2026-12-01）。
 - **上下文管理统一**：`save_image` 和 `bake_node_to_image` 改用 `SceneSettingsContext`，消除手动场景设置恢复。
 - **CI 管道修复**：verify job 改用 heredoc 避免 YAML 缩进歧义。
 - **类型标注改进**：`api.validate_settings` 返回类型 `Any` → `ValidationResult`；`compat.get_bake_settings` 返回类型 `Optional[Any]` → `object`。
@@ -84,14 +84,23 @@
 - **测试契约收紧**：降噪测试改为 float 基线并区分后台跳过契约；预览幂等测试校验源节点存活；新增 UV 回滚与预设保真回归；删除无引擎消费的 `custom_mode`/`auto_uv_name` RNA 与 5 个死 `UI_MESSAGES` 键；动画 UI 暴露 Custom 帧范围开关。
 - **验证**：5 版本（3.3.21/3.6.23/4.2.14/4.5.3/5.0.1）162 项测试 0 失败 0 错误；行为复现（节点红常量、PNG 文件头、预设保真、同名对象保护、4.x pass 开关、后台不退出、无临时 UV/节点/相机残留）全部通过；发布 ZIP（70 文件，含两份审查报告归档）官方 validate 通过，解压后独立 Safety Audit 162/162。GitHub Actions 12 版本矩阵 + lint + verify 全绿（run 34752622071），本轮 workflow 加固（artifact 隔离、全报告遍历 + `total>0`）在云端实测生效。明细见 `CHANGELOG.md` 2026-09-11 条目与审计报告 §14。
 
+## 7.6 已完成发布前二次独立审计与整改 (2026-12-01) ✅
+- **二次独立审计**：针对数据所有权、执行成功语义、外存像素、预览生命周期、多作业通道来源、UDIM 边界和发布链做定向复现，产出 [`RELEASE_AUDIT_2026-11-30.md`](RELEASE_AUDIT_2026-11-30.md)；整改范围与取舍见 [`RELEASE_REMEDIATION_PLAN.md`](RELEASE_REMEDIATION_PLAN.md)。
+- **数据保护**：ID 属性、预览材质、保护图和临时导出对象只在可证明归属于本次操作时创建和清理；无效预设不再替换有效作业；紧急清理不再按名字删除用户 UV 层、属性或同前缀图像，烘焙期间禁用。
+- **执行与输出**：UI、API、CLI 共用“必需产物完整才算成功”的结果语义，部分失败保留已成功贴图并返回非零；修复预览开启后启动烘焙、模态动画收尾、序列重载和外存后场景内像素丢失；保存取消不再退出 Blender。
+- **编码与来源**：单图/批量导出复用 `save_image` 编码规则；贴图保存不再受用户视图变换影响；通道来源按所属 Job 解释，不再随面板选中项变化。
+- **UDIM**：主 tile 与全部 tile 共用面覆盖检测内核，边界点不再误算入相邻 tile；单个 mesh 的多 tile 直接烘焙经逐 tile 像素验证；多对象 UDIM 与多 tile 后处理在准备阶段明确拒绝。
+- **发布链**：注册使用 `ExitStack` 逐项回滚；崩溃记录仅保留本进程诊断，不按旧索引续跑；自检与 CI 统一要求有效报告且覆盖预期版本全集；历史审查归档不再打入发布包。
+- **验证**：5 版本 173 项测试 0 失败 0 错误（3.3.21 跳过 6、3.6.23 跳过 5，均为 tomllib/UDIM 像素检测的版本差异）；发布候选 69 文件通过官方 validate，解压后独立 173/173；隔离桌面实测安装启停、旧预设、预览、取消重试、像素、导出和保存重开。
+
 ## 8. 短期计划 (v1.1.x) - 生产力增强
 - **通道实装补齐（2026-08-16 外部审计立项，最高优先）**：v1.0.0 从 `BAKE_CHANNEL_INFO["MESH"]` 移除了 `Vertex Color / Curvature / Slope / Thickness / Select` 五个无引擎实现的通道（静默产出黑图）以及不可达的 `height` 元数据；v1.1 需为其补齐真实生成路径（节点逻辑或 BMesh 分析）后重新挂出。`mesh_settings` 的 `contrast/direction/invert` RNA 字段已按 v1.1 预留（`property.py` 有注释保护），重实装无需预设迁移。实施时必须走 `TECHNICAL_GUIDE.md` §5.4.5 检查单——`test_channel_pipeline_alignment` 会强制引擎路径同步落地。
-- **UDIM 完整性收口（2026-09-11 审计 A17 余项）**：①合并 `udim_utils.detect_object_udim_tile`（主导 tile）与 `uv_manager.detect_object_udim_tiles`（全部 tile）的扫描内核并修正 UV 边界归属（当前 [0,1] 平面会被 floor 边界误判出 4 个 tile）；②numpy custom/PBR/打包后处理当前不逐 tile 处理——未支持组合必须显式拒绝或隐藏，完成逐 tile 实现前不得宣称支持；③统一 `api.get_udim_tiles` 语义（名称暗示全量、实现只收集主导 tile）。
-- **多对象自动应用/导出范围收缩（A18）**：`COMBINE_OBJECT`/`UDIM`/`SPLIT_MATERIAL` 模式下"自动应用烘焙结果"与"导出模型"目前仅处理 `task.active_obj`，SPLIT 的结果对象也未按面裁剪聚合。v1.1 需要么按任务对象列表完整实现，要么在 UI 上对不支持组合明确禁用这两个开关——不允许"开关可点、行为只覆盖部分对象"。
-- **崩溃记录归属细化（A25 余项）**：会话文件已按 PID 隔离，但恢复 UI 只展示最新记录、跨进程/跨场景归属未验证；结合 blend 文件名哈希区分"本场景的崩溃"与"其他场景的崩溃"，并消除 `update_crash_cache` 双重执行（独立注册 load_post 且被 `load_default_preset` 显式调用）。恢复前还需通过真实强杀 Blender 的续跑验证。
+- **UDIM 后处理逐 tile 化（A17 余项，检测部分已于 2026-12-01 完成）**：主 tile 与全部 tile 已共用面覆盖检测，边界归属修正，`api.get_udim_tiles` 已返回全量；剩余工作是把 numpy custom/PBR/打包与降噪改为逐 tile 处理，在此之前这些组合在准备阶段被明确拒绝。
+- **多对象自动应用/导出（A18，限制部分已于 2026-12-01 完成）**：`COMBINE_OBJECT`/`UDIM`/`SPLIT_MATERIAL` 已不再静默只处理 `active_obj`——准备阶段拒绝这些组合的应用/导出；v1.1 若要恢复，需按任务对象列表完整实现并按面裁剪聚合后再放开。
+- **跨进程恢复（A25 余项）**：2026-12-01 起首发只保留本进程诊断，`clear_state` 不再遍历其他实例文件，也不按旧队列索引续跑。如需跨进程/跨场景恢复，必须另行设计身份匹配（blend 哈希、队列快照）并通过真实强杀验证，不作为顺手修补。
 - **Proximity 笼体语义明示（A19 余项）**：当前实现是"最近点距离的顶点均值"而非逐顶点自适应笼体；非均匀缩放下 `cage_analyzer` 法线变换未做逆转置校验。v1.1 决定实装逐顶点笼体或在 UI/文档明示当前语义。
-- **UDIM 检测合并（DRY）**：同上 UDIM 收口第①项；修正测试经 `uv_manager` 隐式 re-export 的脆弱导入链。
-- **选择状态恢复统一（DRY）**：`ModelExporter._restore_state` / `UVLayoutManager._apply_smart_uv` / `cage_analyzer` 三处重复实现提取公共 helper；`ExportResult` / `ExportAllResults` 的图像元数据保存-恢复块去重（批量导出另需复用 `save_image` 的完整编码规则）。
+- ~~**UDIM 检测合并（DRY）**~~：2026-12-01 已完成，`udim_utils` 为唯一检测内核。
+- **选择状态恢复统一（DRY，图像导出部分已于 2026-12-01 完成）**：`ExportResult` / `ExportAllResults` 已统一复用 `save_image`；剩余 `ModelExporter._restore_state` / `UVLayoutManager._apply_smart_uv` / `cage_analyzer` 三处选择恢复仍待提取公共 helper。
 - **core 层 operator 迁移**：`BAKETOOL_OT_EmergencyCleanup` 迁至 `ops.py`，core/ 恢复无表现层依赖，`__init__.get_classes` 的 cleanup 特例随之移除。
 - **Phase 5: 函数拆分**：`BakeStepRunner.run`、`BakePassExecutor._run_blender_bake_pipeline`（机械搬移，无行为改变；发布窗口期不做）。
 - **架构拆分（CM.1，后续）**：在 `core/bake_types.py` 共享 `BakeStep` / `BakeTask` 契约的前提下，将 `core/engine.py` 的 `ModelExporter` 提取至 `exporter.py`，并将 `TaskBuilder` / `JobPreparer` 提取至 `job_prep.py`；`engine.py` 保持 facade 重导出，避免破坏现有 API。

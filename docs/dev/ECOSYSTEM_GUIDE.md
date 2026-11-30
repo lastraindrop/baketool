@@ -180,7 +180,7 @@ BakeNexus 的自动化并不是一个附属目录，而是项目交付的一部�
 当前发布 ZIP 的实际收录策略（2026-08 收尾定稿）：
 
 - **随包分发**：`automation/`（cli_runner / headless_bake / multi_version_test）、`test_cases/`、`dev_tools/`——三者共同支撑 Debug 模式的 `Run Safety Audit` 与 headless CLI，缺一都会造成打包后功能断裂（B-04 教训）；以及用户手册、路线图和 `docs/dev/` 指南等必要文档。
-- **排除在外**：`docs/legacy/`、`.venv/`、`test_output/`、`reports/`、`dist/` 等本地或验证期内容。
+- **排除在外**：`docs/legacy/`、`.venv/`、`test_output/`、`reports/`、`dist/` 等本地或验证期内容，以及保留在仓库中的历史审查报告（`docs/RELEASE_AUDIT_*.md`、`docs/RELEASE_REMEDIATION_PLAN.md`）。
 
 另有一条硬约束：**ZIP 内顶层目录名必须与 `blender_manifest.toml` 的 `id` 完全一致**（当前均为 `baketool`），否则 Blender 4.2+ 从磁盘安装扩展会直接失败。该约束已由 `suite_extension_validation.test_manifest_id_matches_addon_directory` 固化。
 

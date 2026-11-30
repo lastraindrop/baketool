@@ -259,12 +259,13 @@ def _get_or_create_image_base(
     """Get or create base image datablock."""
     image = bpy.data.images.get(name)
 
-    if image:
-        if not image.get("is_bt_result", False):
-            image = None
-        elif (image.source == "TILED") != use_udim or image.is_float != full:
-            bpy.data.images.remove(image)
-            image = None
+    if image and (
+        not image.get("is_bt_result", False)
+        or image.source == "SEQUENCE"
+        or (image.source == "TILED") != use_udim
+        or image.is_float != full
+    ):
+        image = None
 
     if not image:
         init_x, init_y = x, y
@@ -357,7 +358,7 @@ def _handle_udim_tiles(
                 op_success = False
                 if valid:
                     try:
-                        bpy.ops.image.tile_add(
+                        result = bpy.ops.image.tile_add(
                             number=t_idx,
                             count=1,
                             label=str(t_idx),
@@ -369,7 +370,7 @@ def _handle_udim_tiles(
                             generated_type="BLANK",
                             color=basiccolor,
                         )
-                        op_success = True
+                        op_success = "FINISHED" in result
                     except (RuntimeError, AttributeError):
                         pass
 
@@ -432,6 +433,10 @@ def save_image(
     quality: int = 90,
     exr_code: str = "ZIP",
     tiff_codec: str = "DEFLATE",
+    *,
+    destination: Optional[str] = None,
+    save_copy: bool = False,
+    scene: Optional[bpy.types.Scene] = None,
 ) -> Optional[str]:
     """Save image to disk with automatic directory creation.
 
@@ -458,8 +463,9 @@ def save_image(
     if not image or not save:
         return None
 
-    directory = Path(bpy.path.abspath(path))
-    if folder:
+    explicit_path = Path(bpy.path.abspath(destination)) if destination else None
+    directory = explicit_path.parent if explicit_path else Path(bpy.path.abspath(path))
+    if folder and not explicit_path:
         safe_folder = _clean_path_component(folder_name, "BakeNexus_Output")
         directory = _resolve_child_path(directory, safe_folder)
         if directory is None:
@@ -477,15 +483,15 @@ def save_image(
         ext = FORMAT_SETTINGS[file_format]["extensions"][0]
 
     safe_image_name = _clean_path_component(image.name, "bake_result")
-    fname = (
+    fname = explicit_path.name if explicit_path else (
         f"{safe_image_name}{separator}{str(frame).zfill(fillnum)}{ext}"
         if motion
         else f"{safe_image_name}{ext}"
     )
 
     if image.source == "TILED" and "<UDIM>" not in fname:
-        stem = Path(fname).stem
-        fname = f"{stem}.<UDIM>{ext}"
+        filename = Path(fname)
+        fname = f"{filename.stem}.<UDIM>{filename.suffix or ext}"
 
     filepath = _resolve_child_path(directory, fname)
     if filepath is None:
@@ -495,20 +501,35 @@ def save_image(
 
     from .common import SceneSettingsContext
 
+    scene = scene if scene is not None else bpy.context.scene
     try:
-        with SceneSettingsContext("image", {
+        with SceneSettingsContext("cm", {
+            "view_transform": "Standard",
+            "look": "None",
+            "exposure": 0.0,
+            "gamma": 1.0,
+            "use_curve_mapping": False,
+        }, scene=scene), SceneSettingsContext("image", {
             "file_format": file_format,
             "color_depth": color_depth,
             "color_mode": color_mode,
             "quality": quality,
             "exr_codec": exr_code,
             "tiff_codec": tiff_codec,
-        }):
-            image.filepath_raw = abs_path
-            image.file_format = file_format
-            image.save_render(abs_path, scene=bpy.context.scene)
-    except (OSError, RuntimeError, AttributeError) as e:
+        }, scene=scene):
+            image.save_render(abs_path, scene=scene)
+    except (OSError, RuntimeError, AttributeError, ValueError) as e:
         logger.error(f"Save failed: {e}")
         return None
 
+    if not save_copy:
+        image.filepath_raw = abs_path
+        image.file_format = file_format
     return abs_path
+
+
+def link_saved_image(image):
+    """Let a finished still image reload its saved pixels when reopening a blend."""
+    if image.source == "GENERATED":
+        image.source = "FILE"
+        image.reload()

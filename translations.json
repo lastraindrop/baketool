@@ -2441,12 +2441,19 @@
             "ru_RU": "Сброс",
             "zh_HANS": "重置"
         },
-        "Resume Interrupted Bake": {
-            "en_US": "Resume Interrupted Bake",
-            "fr_FR": "Reprendre le bake interrompu",
-            "ja_JP": "中断したベイクを再開",
-            "ru_RU": "Возобновить прерванное запекание",
-            "zh_HANS": "恢复中断的烘焙"
+        "Interrupted bakes must be restarted.": {
+            "en_US": "Interrupted bakes must be restarted.",
+            "fr_FR": "Les cuissons interrompues doivent être relancées.",
+            "ja_JP": "中断したベイクは最初からやり直してください。",
+            "ru_RU": "Прерванное запекание нужно запустить заново.",
+            "zh_HANS": "请从头重新运行中断的烘焙。"
+        },
+        "Choose a supported image file extension.": {
+            "en_US": "Choose a supported image file extension.",
+            "fr_FR": "Choisissez une extension de fichier image prise en charge.",
+            "ja_JP": "対応している画像ファイルの拡張子を指定してください。",
+            "ru_RU": "Выберите поддерживаемое расширение файла изображения.",
+            "zh_HANS": "请选择受支持的图像文件扩展名。"
         },
         "Roughness": {
             "en_US": "Roughness",

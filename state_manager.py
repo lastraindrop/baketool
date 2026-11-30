@@ -1,8 +1,4 @@
-"""Manages bake session state and crash recovery.
-
-Provides a robust mechanism to persist the current state of a bake process
-to a temporary file, enabling recovery and reporting after unexpected exits.
-"""
+"""Tracks progress and stores diagnostic details for a bake session."""
 
 import json
 import os
@@ -14,16 +10,11 @@ from typing import Any, Dict, Optional
 
 logger = logging.getLogger(__name__)
 
-# Session files carry the PID so concurrent Blender instances do not
-# overwrite each other's crash records. Detection globs the shared prefix.
-SESSION_FILE_GLOB = "sbt_last_session*.json"
-
-
 class BakeStateManager:
-    """Manages bake session state for crash recovery.
+    """Manages bake session diagnostics.
 
     Writes session data to a JSON file in the system temp directory,
-    allowing recovery from crashes or unexpected exits.
+    allowing inspection of the last recorded step and error.
 
     Attributes:
         log_dir (Path): Directory where state logs are stored.
@@ -32,28 +23,10 @@ class BakeStateManager:
 
     def __init__(self):
         """Initialize state manager with system temp paths."""
-        import os
         temp_dir = bpy.app.tempdir or os.environ.get("TEMP", "/tmp")
         self.log_dir = Path(temp_dir)
         self.log_file = self.log_dir / f"sbt_last_session_{os.getpid()}.json"
         self._cached_data: Optional[Dict[str, Any]] = None
-
-    def _all_session_files(self):
-        """Return all session files in the temp dir, newest first.
-
-        Includes files written by other (possibly crashed) Blender
-        instances so crash detection works across processes.
-        """
-        try:
-            files = list(self.log_dir.glob(SESSION_FILE_GLOB))
-        except OSError:
-            return []
-        def safe_mtime(path):
-            try:
-                return path.stat().st_mtime
-            except OSError:
-                return 0.0
-        return sorted(files, key=safe_mtime, reverse=True)
 
     def start_session(self, total_steps: int, job_name: str) -> None:
         """Initialize a new bake session record.
@@ -99,7 +72,8 @@ class BakeStateManager:
         )
         self._write(data)
 
-    def reset_ui_state(self, context: bpy.types.Context, status: str = "Idle") -> None:
+    @staticmethod
+    def reset_ui_state(context: bpy.types.Context, status: str = "Idle") -> None:
         """Reset scene progress and status properties to default values.
 
         Args:
@@ -133,14 +107,9 @@ class BakeStateManager:
             self.reset_ui_state(context, status)
 
     def clear_state(self) -> None:
-        """Delete all crash record files without touching scene UI state.
-
-        Removes records from every Blender instance (including stale files
-        left by crashed sessions) so the UI does not re-report old crashes.
-        """
+        """Remove this process's diagnostic record, leaving other records intact."""
         self._cached_data = None
-        for path in self._all_session_files():
-            self._remove_file(path)
+        self._remove_file(self.log_file)
 
     @staticmethod
     def _remove_file(path: Path) -> None:
@@ -185,30 +154,20 @@ class BakeStateManager:
             logger.error(f"BakeNexus Log Error: {e}")
 
     def read_log(self) -> Optional[Dict[str, Any]]:
-        """Read and parse the most recent session log file.
-
-        Falls back through files written by other instances so a fresh
-        Blender process can recover a crashed session's record.
-
-        Returns:
-            Dictionary of session data, or None if no valid file exists.
-        """
+        """Read this process's log without adopting another process's record."""
         if self._cached_data is not None:
             return self._cached_data
 
-        for candidate in self._all_session_files():
-            try:
-                with open(candidate, "r", encoding="utf-8") as f:
-                    self._cached_data = json.load(f)
-                    return self._cached_data
-            except (json.JSONDecodeError, OSError, IOError):
-                continue
+        try:
+            with self.log_file.open(encoding="utf-8") as handle:
+                data = json.load(handle)
+            if isinstance(data, dict):
+                self._cached_data = data
+                return data
+        except (ValueError, OSError):
+            pass
         return None
 
     def has_crash_record(self) -> bool:
-        """Check if any unfinished session record exists on disk.
-
-        Returns:
-            bool: True if a session file (from any instance) exists.
-        """
-        return bool(self._all_session_files())
+        """Check for a readable unfinished record for this process."""
+        return self.read_log() is not None

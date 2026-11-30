@@ -70,14 +70,23 @@
 - [x] **死代码/死配置清理**：`custom_mode`、`auto_uv_name` RNA、5 个无接线 `UI_MESSAGES` 键、2 处延迟导入统一、残留中文注释归零、`RunDevTests` 无意义 UNDO 移除。
 - [x] **验证**：5 版本 162 项测试 0 失败 0 错误；行为复现全部通过；发布 ZIP（68 文件）validate 通过；文档（审计报告 §14 / CHANGELOG / ROADMAP / TECHNICAL_GUIDE §10 / USER_MANUAL）同步。
 
+### 11. 发布前二次独立审计与收尾 (2026-12-01) ✅
+- [x] **二次审计** [`RELEASE_AUDIT_2026-11-30.md`](RELEASE_AUDIT_2026-11-30.md)：在 4.2/5.0 复现数据清理误删、预览后烘焙失败、外存后场景内像素丢失、动画收尾异常、批作业来源串扰与多对象 UDIM 黑 tile。
+- [x] **数据所有权**：ID 属性冲突改用唯一名并只清理本次创建项；预览按对象槽位保存/恢复且不覆盖同名用户材质；保护图由 handler 持有；仅导出使用独立临时对象；无效预设原子失败。
+- [x] **执行结果**：runner 统一记录通道/打包/保存/导出失败；模态、API、CLI 共用 `run_synchronously` 与同一成功判定；部分失败保留产物并以非零退出。
+- [x] **图像正确性**：外存静态图切换为 `FILE` 并可重载，内存像素不再被 `buffers_free()` 清空；保存时固定色彩管理；单图/批量导出复用 `save_image`；失败不再删除已有 Image datablock。
+- [x] **UDIM**：`udim_utils` 面覆盖检测取代 floor 顶点法，边界不再误判；`api.get_udim_tiles` 返回全量；多对象 UDIM 与多 tile 后处理在准备阶段拒绝。
+- [x] **发布链**：注册 `ExitStack` 回滚；崩溃记录限本进程；自检/CI 要求有效报告与版本全集；历史审查归档不入包；翻译词典 458 键 0 缺失 0 过期。
+- [x] **验证**：5 版本 173 项 0 失败 0 错误；候选 69 文件 validate 通过，解压独立 173/173；隔离桌面完成安装启停、旧预设、预览、取消重试、像素、导出、保存重开。
+
 ## [v1.1.x] 后续排队功能
 - [ ] **通道实装补齐（外部审计立项，最高优先）**：Vertex Color / Curvature / Slope / Thickness / Select 重实装并挂回通道列表（走 TECHNICAL_GUIDE §5.4.5 检查单）。
-- [ ] **UDIM 完整性收口（A17 余项）**：检测内核合并与 UV 边界归属修正；numpy 后处理逐 tile 支持或显式禁用；`api.get_udim_tiles` 语义统一。
-- [ ] **多对象自动应用/导出范围收缩（A18）**：COMBINE/UDIM/SPLIT 的 Apply/Export 要么全对象实现，要么 UI 明确禁用。
-- [ ] **崩溃记录归属细化（A25 余项）**：blend 归属区分 + 真实强杀续跑验证 + `update_crash_cache` 双重执行消除。
+- [ ] **UDIM 后处理逐 tile 化（A17 余项）**：检测、边界归属与 API 语义已于 2026-12-01 完成；剩余 numpy 后处理与降噪的逐 tile 实现。
+- [ ] **多对象自动应用/导出（A18）**：准备阶段已拒绝不支持组合；如需恢复，按对象列表完整实现并按面裁剪。
+- [ ] **跨进程恢复（A25 余项）**：如需恢复，先设计 blend 归属与队列快照并做真实强杀验证；首发只保留本进程诊断。
 - [ ] **Proximity 笼体语义明示（A19 余项）**：逐顶点自适应或文档/UI 明示均值语义；非均匀缩放法线校验。
-- [ ] **UDIM 检测逻辑合并（DRY）**：与 UDIM 收口第①项合并执行；修正测试隐式 re-export 导入链。
-- [ ] **选择状态恢复统一（DRY）**：三处选择恢复提取 helper；单图/批量导出保存-恢复块去重并复用 `save_image` 编码规则。
+- [x] **UDIM 检测逻辑合并（DRY）**：2026-12-01 完成，`udim_utils` 为唯一内核。
+- [ ] **选择状态恢复统一（DRY）**：图像导出已统一；剩余三处选择恢复 helper 待提取。
 - [ ] **core 层 operator 归属**：`BAKETOOL_OT_EmergencyCleanup` 迁至 ops.py，`get_classes` cleanup 特例移除。
 - [x] **CI 云端全矩阵验证**：workflow 加固后推送，GitHub Actions 12 版本矩阵 + lint + verify 全绿（run 34752622071）。
 - [ ] Phase 5: 函数拆分（`BakeStepRunner.run`、`BakePassExecutor._run_blender_bake_pipeline`；机械搬移）。

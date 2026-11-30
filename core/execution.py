@@ -11,9 +11,29 @@ from typing import Any, Dict, List, Optional, Set
 from ..state_manager import BakeStateManager
 from .engine import BakeStepRunner
 from .common import log_error
-from . import compat
 
 logger = logging.getLogger(__name__)
+
+
+def run_synchronously(context, queue, errors):
+    """Execute a batch for non-modal callers and restore its original frame."""
+    scene = context.scene
+    frame, subframe = scene.frame_current, scene.frame_subframe
+    scene.is_baking = True
+    runner = BakeStepRunner(context)
+    try:
+        for index, step in enumerate(queue):
+            step_errors = []
+            if not runner.run(step, queue_idx=index, errors=step_errors) and not step_errors:
+                step_errors.append(f"{step.job.name}: no bake results were produced.")
+            errors.extend(step_errors)
+    except Exception as error:
+        logger.exception("Bake batch stopped")
+        errors.append(str(error))
+    finally:
+        scene.is_baking = False
+        scene.frame_set(frame, subframe=subframe)
+    return not errors
 
 
 def add_bake_result_to_ui(
@@ -29,11 +49,9 @@ def add_bake_result_to_ui(
     and populate metadata (resolution, time, file size).
     """
     results = context.scene.baked_image_results
-    # Prevent duplicates
-    if any(r.image == img for r in results):
-        return None
-
-    item = results.add()
+    item = next((r for r in results if r.image == img), None)
+    if item is None:
+        item = results.add()
     item.image = img
     item.channel_type = type_name
     item.object_name = obj_name
@@ -81,20 +99,21 @@ class BakeModalOperator:
         self.failed_steps: int = 0
         self.waiting_confirmation: bool = False
 
-    def init_modal(self, context: bpy.types.Context, start_idx: int = 0) -> Set[str]:
+    def init_modal(self, context: bpy.types.Context, preparation_errors=()) -> Set[str]:
         """Initialize state and start modal timer."""
         # Initialize instance variables defensively
         self._timer = None
         self.state_mgr = BakeStateManager()
         self._original_frame = context.scene.frame_current
+        self._original_subframe = context.scene.frame_subframe
 
         if not hasattr(self, "bake_queue") or self.bake_queue is None:
             self.bake_queue = []
 
         self.total_steps = len(self.bake_queue)
-        self.current_step_idx = start_idx
+        self.current_step_idx = 0
         self.sequence_tracking = {}
-        self.failed_steps = 0
+        self.failed_steps = len(preparation_errors)
 
         context.scene.is_baking = True
         context.scene.bake_progress = (self.current_step_idx / max(1, self.total_steps)) * 100.0
@@ -106,20 +125,24 @@ class BakeModalOperator:
 
         # Extract job names for logging
         job_names = list(set(step.job.name for step in self.bake_queue))
-        if start_idx == 0:
-            self.state_mgr.start_session(self.total_steps, ",".join(job_names))
+        self.state_mgr.start_session(self.total_steps, ",".join(job_names))
 
-        self._timer = context.window_manager.event_timer_add(0.1, window=context.window)
-        context.window_manager.modal_handler_add(self)
+        try:
+            self._timer = context.window_manager.event_timer_add(0.1, window=context.window)
+            context.window_manager.modal_handler_add(self)
+        except RuntimeError as error:
+            self._handle_step_error(context, error)
+            self.cancel(context)
+            return {'CANCELLED'}
         return {'RUNNING_MODAL'}
 
     def modal(self, context: bpy.types.Context, event: bpy.types.Event) -> Set[str]:
         # C-03: Cancel Confirmation Logic
         if hasattr(self, "waiting_confirmation") and self.waiting_confirmation:
-            if event.type in {'RET', 'NUMPAD_ENTER', 'Y'}:
+            if event.value == 'PRESS' and event.type in {'RET', 'NUMPAD_ENTER', 'Y'}:
                 self.cancel(context)
                 return {'CANCELLED'}
-            elif event.type in {'ESC', 'N', 'BACK_SPACE'}:
+            elif event.value == 'PRESS' and event.type in {'ESC', 'N', 'BACK_SPACE'}:
                 self.waiting_confirmation = False
                 context.scene.bake_status = getattr(self, "_last_status", "Resuming...")
                 return {'RUNNING_MODAL'}
@@ -128,7 +151,7 @@ class BakeModalOperator:
         if event.type == 'TIMER':
             if self.current_step_idx >= self.total_steps:
                 self.finish(context)
-                return {'FINISHED'}
+                return {'CANCELLED'} if self.failed_steps else {'FINISHED'}
 
             try:
                 # Check cancellation flag (from UI button)
@@ -143,43 +166,38 @@ class BakeModalOperator:
                 step = self.bake_queue[self.current_step_idx]
                 self._process_single_step(context, step)
 
-            except (AttributeError, IndexError, RuntimeError, TypeError, ValueError) as e:
+            except Exception as e:
                 self.failed_steps += 1
                 self._handle_step_error(context, e)
+                self.cancel(context)
+                return {'CANCELLED'}
 
             self.current_step_idx += 1
             context.scene.bake_progress = (self.current_step_idx / max(1, self.total_steps)) * 100.0
+            return {'RUNNING_MODAL'}
 
-        elif event.type == 'ESC':
+        elif event.type == 'ESC' and event.value == 'PRESS':
             self.waiting_confirmation = True
             self._last_status = context.scene.bake_status
             context.scene.bake_status = bpy.app.translations.pgettext("!! STOP BAKING? Press Y/Enter to Stop, N/Esc to Resume !!")
             return {'RUNNING_MODAL'}
 
-        return {'RUNNING_MODAL'}
+        return {'PASS_THROUGH'}
 
     def _process_single_step(self, context, step):
         task, f_info = step.task, step.frame_info
         context.scene.bake_status = f"[{self.current_step_idx+1}/{self.total_steps}] {task.base_name}"
 
         runner = BakeStepRunner(context)
-        results = runner.run(step, self.state_mgr, self.current_step_idx)
+        errors = []
+        results = runner.run(step, self.state_mgr, self.current_step_idx, errors=errors)
+        if errors or not results:
+            self.failed_steps += 1
+            for message in errors or ["No bake results were produced."]:
+                log_error(context, message, self.state_mgr)
 
         for res in results:
             add_bake_result_to_ui(context, res['image'], res['type'], res['obj'], res['path'], res.get('meta'))
-
-            # Deep GC Pipeline: Free GPU/VRAM buffers immediately after step completion and save.
-            img = res['image']
-            if img:
-                try:
-                    # CB-4: gl_free() is removed in Blender 5.0+
-                    if not compat.is_blender_5() and hasattr(img, 'gl_free'):
-                        img.gl_free()
-
-                    if hasattr(img, 'buffers_free'):
-                        img.buffers_free()
-                except (AttributeError, RuntimeError) as e:
-                    logger.debug(f"GC Guard Free Error on {img.name}: {e}")
 
             if f_info and res['path']:
                 self._track_sequence(res['image'], res['path'], f_info['save_idx'])
@@ -199,31 +217,35 @@ class BakeModalOperator:
 
     def _cleanup_state(self, context, status="Finished"):
         if self.state_mgr:
-            self.state_mgr.finish_session(context, status)
+            self.state_mgr.finish_session()
+        BakeStateManager.reset_ui_state(context, status)
         self._remove_timer(context)
         if hasattr(self, "_original_frame"):
             try:
-                context.scene.frame_set(self._original_frame)
+                context.scene.frame_set(self._original_frame, subframe=self._original_subframe)
             except (RuntimeError, AttributeError):
                 pass
 
     def finish(self, context: bpy.types.Context) -> None:
         """Complete the bake session, save sequence data, and optionally save-and-quit."""
-        status = (
-            "Finished" if not self.failed_steps
-            else f"Finished ({self.failed_steps} step errors)"
-        )
-        self._cleanup_state(context, status)
-        # Reload sequences if any
+        # Do not convert a partial sequence into a supposedly complete result.
+        sequence_errors = 0
         for img, info in self.sequence_tracking.items():
+            if self.failed_steps:
+                break
             try:
-                img.source, img.filepath, img.frame_duration = 'SEQUENCE', info['first_path'], info['count']
+                img.filepath = info['first_path']
+                img.source = 'SEQUENCE'
                 img.reload()
-            except RuntimeError as e:
-                logger.error(f"Failed to reload sequence: {e}")
+            except (AttributeError, ReferenceError, RuntimeError) as e:
+                sequence_errors += 1
+                log_error(context, f"Failed to reload sequence: {e}", self.state_mgr)
         self.sequence_tracking.clear()
 
-        if self.bake_queue and hasattr(self.bake_queue[0].job, 'setting'):
+        self.failed_steps += sequence_errors
+        status = "Finished" if not self.failed_steps else f"Finished ({self.failed_steps} errors)"
+        self._cleanup_state(context, status)
+        if not self.failed_steps and self.bake_queue and hasattr(self.bake_queue[0].job, 'setting'):
             s = self.bake_queue[0].job.setting
             if getattr(s, 'save_and_quit', False):
                 logger.warning(
@@ -238,8 +260,7 @@ class BakeModalOperator:
                     )
                 else:
                     try:
-                        bpy.ops.wm.save_mainfile()
-                        saved = True
+                        saved = 'FINISHED' in bpy.ops.wm.save_mainfile()
                     except (RuntimeError, AttributeError) as e:
                         logger.error(f"BakeNexus: save_mainfile failed before quit: {e}")
                 if saved:

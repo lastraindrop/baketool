@@ -32,7 +32,6 @@ def _resolve_blender_paths():
         return _split_paths(env_paths)
     return DEFAULT_BLENDER_PATHS
 
-SUCCESS_MARKERS = ("CONSOLIDATED SUITES PASSED", "ALL TESTS PASSED")
 current_dir = Path(__file__).resolve().parent
 runner_script = str(current_dir / "cli_runner.py")
 
@@ -129,6 +128,8 @@ def build_cli_command(
         blender_path,
         "--background",
         "--factory-startup",
+        "--python-exit-code",
+        "1",
         "--python",
         runner_script,
         "--",
@@ -150,22 +151,20 @@ def build_cli_command(
 
 def summarize_cli_result(returncode, stdout, parsed_report):
     """Derive success and a failure reason from the runner output."""
-    if parsed_report:
-        summary = parsed_report.get("summary", {})
-        total = int(summary.get("total", 0))
-        failures = int(summary.get("failures", 0))
-        errors = int(summary.get("errors", 0))
-        success = returncode == 0 and total > 0 and failures == 0 and errors == 0
-        if success:
-            return True, "ok"
-        if total == 0:
-            return False, "runner_error"
+    if not isinstance(parsed_report, dict):
+        return False, "runner_error"
+    summary = parsed_report.get("summary")
+    if not isinstance(summary, dict):
+        return False, "runner_error"
+    counts = [summary.get(key) for key in ("total", "failures", "errors")]
+    if any(type(count) is not int or count < 0 for count in counts):
+        return False, "runner_error"
+    total, failures, errors = counts
+    if total <= 0:
+        return False, "runner_error"
+    if failures or errors:
         return False, "test_fail"
-
-    if returncode == 0 and any(marker in stdout for marker in SUCCESS_MARKERS):
-        return True, "ok"
-
-    return False, "runner_error"
+    return (True, "ok") if returncode == 0 else (False, "runner_error")
 
 
 def run_tests_on_blender(
@@ -199,14 +198,15 @@ def run_tests_on_blender(
         stderr = process.stderr.decode("utf-8", errors="replace")
 
         parsed_report = None
-        stdout_tail = []
+        stdout_tail = stdout.splitlines()[-10:]
         if report_path.exists() and report_path.stat().st_size > 0:
             try:
                 parsed_report = json.loads(report_path.read_text(encoding="utf-8"))
                 stdout_tail = []
-            except (OSError, json.JSONDecodeError):
+            except (OSError, ValueError):
                 parsed_report = None
-                stdout_tail = stdout.splitlines()[-10:] if stdout else []
+        if not isinstance(parsed_report, dict):
+            parsed_report = None
 
         success, failure_reason = summarize_cli_result(
             process.returncode, stdout, parsed_report
@@ -230,7 +230,7 @@ def run_tests_on_blender(
             "failure_reason": "timeout",
             "report": None,
         }
-    except (subprocess.TimeoutExpired, OSError) as e:
+    except OSError as e:
         return {
             "success": False,
             "stdout": "",

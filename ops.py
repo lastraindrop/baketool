@@ -28,8 +28,9 @@ from .core.uv_manager import detect_object_udim_tile
 from .core.engine import JobPreparer
 from .core.execution import BakeModalOperator
 from . import preset_handler
-from .constants import UI_MESSAGES
-from .state_manager import BakeStateManager
+from .constants import EXTENSION_TO_FORMAT, FORMAT_SETTINGS, UI_MESSAGES
+from .core.image_manager import save_image
+from .automation.multi_version_test import summarize_cli_result
 
 logger = logging.getLogger(__name__)
 
@@ -116,6 +117,8 @@ class BAKETOOL_OT_RunDevTests(bpy.types.Operator):
                 str(blender_binary),
                 "-b",
                 "--factory-startup",
+                "--python-exit-code",
+                "1",
                 "--python",
                 str(cli_runner),
                 "--",
@@ -140,15 +143,9 @@ class BAKETOOL_OT_RunDevTests(bpy.types.Operator):
                 with open(report_path, "r", encoding="utf-8") as handle:
                     report = json.load(handle)
 
-            if report:
-                summary = report.get("summary", {})
-                info = cls._summarize_subprocess_report(report)
-                success = (
-                    completed.returncode == 0
-                    and not summary.get("errors")
-                    and not summary.get("failures")
-                )
-                return success, info
+            success, reason = summarize_cli_result(completed.returncode, completed.stdout, report)
+            if reason != "runner_error":
+                return success, cls._summarize_subprocess_report(report)
 
             output_lines = [
                 line.strip()
@@ -160,10 +157,10 @@ class BAKETOOL_OT_RunDevTests(bpy.types.Operator):
                 if output_lines
                 else f"exit code {completed.returncode}"
             )
-            return completed.returncode == 0, f"Isolated audit finished without report: {tail}"
+            return False, f"Isolated audit finished without report: {tail}"
         except subprocess.TimeoutExpired:
             return False, f"Safety audit timed out after {cls._SUBPROCESS_TIMEOUT_SECONDS}s."
-        except (subprocess.TimeoutExpired, OSError, json.JSONDecodeError) as exc:
+        except (OSError, ValueError) as exc:
             logger.exception("Failed to launch isolated BakeNexus safety audit")
             return False, f"Safety audit launch failed: {exc}"
         finally:
@@ -194,7 +191,7 @@ class BAKETOOL_OT_RunDevTests(bpy.types.Operator):
         else:
             self.report({"ERROR"}, info)
 
-        return {"FINISHED"}
+        return {"FINISHED"} if passed else {"CANCELLED"}
 
 
 class BAKETOOL_OT_BakeOperator(bpy.types.Operator, BakeModalOperator):
@@ -235,28 +232,22 @@ class BAKETOOL_OT_BakeOperator(bpy.types.Operator, BakeModalOperator):
                 bpy.ops.object.mode_set(mode="OBJECT")
             except (RuntimeError, AttributeError):
                 pass
+        if self.is_resume:
+            self.report({"WARNING"}, "Interrupted bakes must be restarted.")
+            return {"CANCELLED"}
+
+        errors = []
         try:
             enabled_jobs = [j for j in context.scene.BakeJobs.jobs if j.enabled]
             if not enabled_jobs:
                 self.report({"WARNING"}, UI_MESSAGES["NO_JOBS"])
                 return {"CANCELLED"}
 
-            self.bake_queue = JobPreparer.prepare_execution_queue(context, enabled_jobs)
+            self.bake_queue = JobPreparer.prepare_execution_queue(context, enabled_jobs, errors=errors)
 
             if not self.bake_queue:
                 self.report({"WARNING"}, "Nothing to bake (Check logs/setup).")
                 return {"CANCELLED"}
-
-            start_idx = 0
-            if self.is_resume:
-                mgr = BakeStateManager()
-                if mgr.has_crash_record():
-                    data = mgr.read_log()
-                    if data:
-                        start_idx = min(
-                            max(int(data.get("current_queue_idx", 0)), 0),
-                            len(self.bake_queue) - 1,
-                        )
 
         except (RuntimeError, ValueError) as e:
             err_msg = UI_MESSAGES.get(
@@ -266,7 +257,7 @@ class BAKETOOL_OT_BakeOperator(bpy.types.Operator, BakeModalOperator):
             log_error(context, err_msg, include_traceback=True)
             return {"CANCELLED"}
 
-        return self.init_modal(context, start_idx=start_idx)
+        return self.init_modal(context, errors)
 
 
 class BAKETOOL_OT_QuickBake(bpy.types.Operator, BakeModalOperator):
@@ -328,9 +319,10 @@ class BAKETOOL_OT_QuickBake(bpy.types.Operator, BakeModalOperator):
             self.report({"WARNING"}, "Select mesh objects to bake.")
             return {"CANCELLED"}
 
+        errors = []
         try:
             self.bake_queue = JobPreparer.prepare_quick_bake_queue(
-                context, job, sel_objs, act_obj
+                context, job, sel_objs, act_obj, errors=errors
             )
 
             if not self.bake_queue:
@@ -343,7 +335,7 @@ class BAKETOOL_OT_QuickBake(bpy.types.Operator, BakeModalOperator):
             log_error(context, err_msg, include_traceback=True)
             return {"CANCELLED"}
 
-        return self.init_modal(context)
+        return self.init_modal(context, errors)
 
 
 class BAKETOOL_OT_ResetChannels(bpy.types.Operator):
@@ -354,6 +346,8 @@ class BAKETOOL_OT_ResetChannels(bpy.types.Operator):
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context: bpy.types.Context) -> Set[str]:
+        if context.scene.is_baking:
+            return {"CANCELLED"}
         job = get_active_job_or_report(self, context)
         if job is None:
             return {"CANCELLED"}
@@ -378,6 +372,8 @@ class BAKETOOL_OT_SetSaveLocal(bpy.types.Operator):
         return str(Path(bpy.app.tempdir or os.getcwd()).resolve())
 
     def execute(self, context: bpy.types.Context) -> Set[str]:
+        if context.scene.is_baking:
+            return {"CANCELLED"}
         if not hasattr(context.scene, "BakeJobs"):
             self.report({"ERROR"}, "BakeNexus properties not initialized.")
             return {"CANCELLED"}
@@ -575,6 +571,8 @@ class BAKETOOL_OT_OneClickPBR(bpy.types.Operator):
         return len(bj.jobs) > 0
 
     def execute(self, context: bpy.types.Context) -> Set[str]:
+        if context.scene.is_baking:
+            return {"CANCELLED"}
         """Enable standard PBR channels.
 
         Args:
@@ -637,11 +635,7 @@ class BAKETOOL_OT_DeleteResult(bpy.types.Operator):
 
             context.view_layer.depsgraph.update()
 
-            if img and img.users == 0:
-                try:
-                    bpy.data.images.remove(img, do_unlink=True)
-                except (ReferenceError, RuntimeError) as e:
-                    logger.warning(f"Failed to remove image: {e}")
+            _remove_unused_result_image(img)
         return {"FINISHED"}
 
 
@@ -654,21 +648,20 @@ class BAKETOOL_OT_DeleteAllResults(bpy.types.Operator):
 
     def execute(self, context: bpy.types.Context) -> Set[str]:
         results = context.scene.baked_image_results
-        images = [r.image for r in results if r.image]
+        images = {r.image for r in results if r.image}
 
         results.clear()
         context.scene.baked_image_results_index = 0
 
         for img in images:
-            if img.users == 0:
-                try:
-                    bpy.data.images.remove(img, do_unlink=True)
-                except (ReferenceError, RuntimeError) as e:
-                    logger.warning(f"Failed to remove image: {e}")
-            else:
-                img.use_fake_user = False
+            _remove_unused_result_image(img)
 
         return {"FINISHED"}
+
+
+def _remove_unused_result_image(image):
+    if image and image.get("is_bt_result") and image.users == int(image.use_fake_user):
+        bpy.data.images.remove(image)
 
 
 class BAKETOOL_OT_ExportResult(bpy.types.Operator):
@@ -713,27 +706,15 @@ class BAKETOOL_OT_ExportResult(bpy.types.Operator):
             self.report({"ERROR"}, "No image to export")
             return {"CANCELLED"}
 
-        img = res.image
-        # H-06: Save original state to restore later
-        old_path = img.filepath_raw
-        old_fmt = img.file_format
-
-        try:
-            # Save the image to the selected filepath
-            from .constants import EXTENSION_TO_FORMAT
-
-            img.filepath_raw = self.filepath
-            img.file_format = EXTENSION_TO_FORMAT.get(os.path.splitext(self.filepath)[1].lower(), "PNG")
-            img.save()
-            self.report({"INFO"}, f"Exported {img.name} to {self.filepath}")
-        except (RuntimeError, OSError) as e:
-            self.report({"ERROR"}, f"Export failed: {e}")
+        fmt = EXTENSION_TO_FORMAT.get(os.path.splitext(self.filepath)[1].lower())
+        if not fmt:
+            self.report({"ERROR"}, "Choose a supported image file extension.")
             return {"CANCELLED"}
-        finally:
-            # Restore original metadata
-            img.filepath_raw = old_path
-            img.file_format = old_fmt
-
+        path = _export_result_image(context.scene, res.image, fmt, destination=self.filepath)
+        if not path:
+            self.report({"ERROR"}, f"Could not export {res.image.name}.")
+            return {"CANCELLED"}
+        self.report({"INFO"}, f"Exported {res.image.name} to {path}")
         return {"FINISHED"}
 
 
@@ -767,43 +748,36 @@ class BAKETOOL_OT_ExportAllResults(bpy.types.Operator):
         success_count = 0
         error_count = 0
 
-        # C-01: Use Job result settings instead of hardcoded PNG
-        from .constants import FORMAT_SETTINGS
-        bj = context.scene.BakeJobs
-        res_settings = bj.bake_result_settings.image_settings
-        target_fmt = res_settings.external_save_format
-        ext = FORMAT_SETTINGS.get(target_fmt, {}).get("extensions", [".png"])[0]
-
-        for i, res in enumerate(results):
+        target_fmt = context.scene.BakeJobs.bake_result_settings.image_settings.external_save_format
+        for res in results:
             if not res.image:
-                continue
-            img = res.image
-            filename = f"{bpy.path.clean_name(img.name)}{ext}"
-            filepath = os.path.join(export_dir, filename)
-
-            # H-06: Save original state
-            old_path = img.filepath_raw
-            old_fmt = img.file_format
-
-            try:
-                img.filepath_raw = filepath
-                img.file_format = target_fmt
-                img.save()
-                success_count += 1
-            except (OSError, RuntimeError) as e:
-                logger.error(f"Failed to export {img.name}: {e}")
                 error_count += 1
-            finally:
-                # Restore original metadata
-                img.filepath_raw = old_path
-                img.file_format = old_fmt
+                continue
+            if _export_result_image(context.scene, res.image, target_fmt, path=export_dir):
+                success_count += 1
+            else:
+                error_count += 1
 
         if success_count > 0:
             self.report({"INFO"}, f"Exported {success_count} images to {export_dir}")
         if error_count > 0:
             self.report({"WARNING"}, f"Failed to export {error_count} images")
 
-        return {"FINISHED"} if success_count > 0 else {"CANCELLED"}
+        return {"FINISHED"} if success_count > 0 and not error_count else {"CANCELLED"}
+
+
+def _export_result_image(scene, image, file_format, **location):
+    settings = scene.BakeJobs.bake_result_settings.image_settings
+    format_info = FORMAT_SETTINGS[file_format]
+    depth, mode = settings.color_depth, settings.color_mode
+    depths, modes = format_info["depths"], format_info["modes"]
+    return save_image(
+        image, file_format=file_format, save_copy=True, scene=scene,
+        color_depth=depth if depth in depths else min(depths, key=int),
+        color_mode=mode if mode in modes else min(modes),
+        quality=settings.quality, exr_code=settings.exr_code, tiff_codec=settings.tiff_codec,
+        **location,
+    )
 
 
 class BAKETOOL_OT_ManageObjects(bpy.types.Operator):
@@ -816,6 +790,8 @@ class BAKETOOL_OT_ManageObjects(bpy.types.Operator):
     action: props.StringProperty()
 
     def execute(self, context: bpy.types.Context) -> Set[str]:
+        if context.scene.is_baking:
+            return {"CANCELLED"}
         job = get_active_job_or_report(self, context)
         if job is None:
             return {"CANCELLED"}
@@ -870,17 +846,14 @@ class BAKETOOL_OT_LoadSetting(bpy.types.Operator, ImportHelper):
             return {"CANCELLED"}
 
         bj = context.scene.BakeJobs
-        if not bj.jobs:
-            bj.jobs.add()
-            bj.job_index = 0
-        job = bj.jobs[bj.job_index]
-
         try:
             with open(self.filepath, "r", encoding="utf-8") as f:
                 data = json.load(f)
-            preset_handler.PropertyIO().from_dict(job, data)
+            index = bj.job_index if bj.jobs else None
+            if not preset_handler.load_preset_into_jobs_manager(bj, data, replace_index=index):
+                raise ValueError("Invalid BakeNexus job preset.")
             self.report({"INFO"}, f"Settings imported from {self.filepath}")
-        except (IOError, json.JSONDecodeError) as e:
+        except (OSError, ValueError) as e:
             self.report({"ERROR"}, f"Import failed: {e}")
             return {"CANCELLED"}
 
@@ -907,6 +880,8 @@ class BAKETOOL_OT_GenericChannelOperator(bpy.types.Operator):
     target: props.StringProperty()
 
     def execute(self, context: bpy.types.Context) -> Set[str]:
+        if context.scene.is_baking:
+            return {"CANCELLED"}
         success, msg = manage_channels_logic(
             self.target, self.action_type, context.scene.BakeJobs
         )
@@ -940,6 +915,8 @@ class BAKETOOL_OT_ClearCrashLog(bpy.types.Operator):
 
     def execute(self, context: bpy.types.Context) -> Set[str]:
         scene = context.scene
+        if scene.is_baking:
+            return {"CANCELLED"}
         scene.baketool_has_crash_record = False
         scene.baketool_crash_data_cache = ""
         # Also delete state file if exists

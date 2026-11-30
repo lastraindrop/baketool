@@ -270,10 +270,7 @@ def draw_results(scene: bpy.types.Scene, layout: bpy.types.UILayout, bj: Any) ->
 
 
 def draw_crash_report(layout: bpy.types.UILayout, context: bpy.types.Context) -> None:
-    """Draw crash detection UI with resume option.
-
-    Shows detected crash information and a resume button if
-    an unfinished session is detected.
+    """Display diagnostics for an unfinished bake session.
 
     Args:
         layout: UI layout to draw in.
@@ -323,13 +320,6 @@ def draw_crash_report(layout: bpy.types.UILayout, context: bpy.types.Context) ->
         col.label(text=f"{pgettext('Last Error')}: {err}")
     else:
         col.label(text=msg_check)
-
-    box.separator()
-    op = box.operator(
-        "baketool.execute", text="Resume Interrupted Bake", icon="RECOVER_LAST"
-    )
-    op.is_resume = True
-
 
 class BAKE_UL_ObjectList(bpy.types.UIList):
     """Custom UI list for displaying and managing bake target objects."""
@@ -567,6 +557,7 @@ class BAKE_PT_BakePanel(bpy.types.Panel):
 
         # --- 2. Preset & Quick Actions ---
         col = layout.column(align=True)
+        col.enabled = not scene.is_baking
         row = col.row(align=True)
         row.scale_y = 1.2
         row.template_icon_view(bj, "library_preset", show_labels=True)
@@ -609,6 +600,7 @@ class BAKE_PT_BakePanel(bpy.types.Panel):
 
         # Active Job Config
         col = layout.column(align=True)
+        col.enabled = not scene.is_baking
         col.prop(job, "name", text="Config Name", icon="FILE_REFRESH")
 
         self.draw_inputs(context, col, bj, s)
@@ -625,6 +617,8 @@ class BAKE_PT_BakePanel(bpy.types.Panel):
             col.label(text=scene.bake_status, icon="RENDER_STILL")
             col.prop(scene, "bake_progress", text="", slider=True)
         else:
+            if scene.bake_status != "Idle":
+                layout.label(text=scene.bake_status, icon="INFO")
             row = layout.row()
             row.scale_y = 2.0
             row.operator("baketool.execute", text="START BAKE PIPELINE", icon="PLAY")

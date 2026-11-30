@@ -195,9 +195,9 @@ BLENDER_PATHS_FILE
 ### 5.2 基本用法
 
 ```bash
-blender -b scene.blend -P automation/headless_bake.py -- --job "JobName"
-blender -b scene.blend -P automation/headless_bake.py -- --output "C:/baked"
-blender -b scene.blend -P automation/headless_bake.py -- --job "JobName" --output "C:/baked"
+blender -b scene.blend --python-exit-code 1 -P automation/headless_bake.py -- --job "JobName"
+blender -b scene.blend --python-exit-code 1 -P automation/headless_bake.py -- --output "C:/baked"
+blender -b scene.blend --python-exit-code 1 -P automation/headless_bake.py -- --job "JobName" --output "C:/baked"
 ```
 
 ### 5.3 参数
@@ -221,6 +221,7 @@ blender -b scene.blend -P automation/headless_bake.py -- --job "JobName" --outpu
 - 不会自动新建 Job
 - 不会替代更复杂的任务调度系统
 - 若未找到可运行 Job，会直接退出并提示 `No jobs to run. Exiting.`
+- 任一步骤、通道或请求的导出未完成时以非零状态退出；已写出的贴图保留
 
 ## 6. JSON 报告与结果管理
 
@@ -246,7 +247,7 @@ blender -b scene.blend -P automation/headless_bake.py -- --job "JobName" --outpu
 
 ### 7.3 避免误判
 
-自动化的目标不是“看见任何输出就算通过”，而是看退出码和关键信号。BakeNexus 当前跨版本脚本以 `CONSOLIDATED SUITES PASSED` 或 `ALL TESTS PASSED` 作为成功标记，不应自行篡改这类约定而不同时更新脚本逻辑。
+自动化的目标不是“看见任何输出就算通过”。`ops.py` 和 `multi_version_test.py` 共用 `summarize_cli_result()`：必须有可解析的 JSON 报告、`total > 0`、`failures == 0`、`errors == 0`，且进程退出码为 0；不再接受文本成功标记兜底。CI verify 另外核对报告的 Blender 版本必须覆盖预期全集。
 
 ## 8. 建议的本地验证顺序
 
