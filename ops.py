@@ -406,6 +406,10 @@ class BAKETOOL_OT_SelectedNodeBake(bpy.types.Operator):
     bl_label = "Bake Selected Node"
     bl_options = {"REGISTER", "UNDO"}
 
+    @classmethod
+    def poll(cls, context):
+        return bool(context.scene and not context.scene.is_baking and context.mode == "OBJECT")
+
     def execute(self, context: bpy.types.Context) -> Set[str]:
         if not hasattr(context.scene, "BakeJobs"):
             self.report({"ERROR"}, "BakeNexus properties not initialized.")

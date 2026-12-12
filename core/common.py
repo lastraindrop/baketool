@@ -221,7 +221,8 @@ def manage_objects_logic(
 
             new = s.bake_objects.add()
             new.bakeobject = o
-            new.udim_tile = detect_object_udim_tile(o)
+            if s.bake_mode == "UDIM":
+                new.udim_tile = detect_object_udim_tile(o)
 
     if action == "ADD":
         for o in sel:

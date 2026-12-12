@@ -1,10 +1,17 @@
 {
     "header": {
         "author": "lastraindrop",
-        "version": "1.0.0",
+        "version": "1.0.1",
         "description": "BakeNexus translations"
     },
     "data": {
+        "Animation requires external save": {
+            "en_US": "Animation requires external save",
+            "fr_FR": "L’animation nécessite un enregistrement externe",
+            "ja_JP": "アニメーションには外部保存が必要です",
+            "ru_RU": "Для анимации требуется сохранение на диск",
+            "zh_HANS": "动画烘焙需要启用外部保存"
+        },
         "!! STOP BAKING? Press Y/Enter to Stop, N/Esc to Resume !!": {
             "en_US": "!! STOP BAKING? Press Y/Enter to Stop, N/Esc to Resume !!",
             "fr_FR": "!! ARRÊTER LE BAKE ? Appuyez sur Y/Entrée pour arrêter, N/Échap pour reprendre !!",
@@ -2538,13 +2545,6 @@
             "ja_JP": "保存",
             "ru_RU": "Сохранить",
             "zh_HANS": "保存"
-        },
-        "Save And Quit": {
-            "en_US": "Save And Quit",
-            "fr_FR": "Sauvegarder et quitter",
-            "ja_JP": "保存して终了",
-            "ru_RU": "Сохранить и выйти",
-            "zh_HANS": "保存并退出"
         },
         "Save External": {
             "en_US": "Save External",

@@ -25,6 +25,7 @@ class SuiteParameterMatrix(unittest.TestCase):
 
         # We test a subset of formats to keep it fast, but all modes and types
         test_formats = ['PNG', 'JPEG', 'OPEN_EXR']
+        target = create_test_object("MatrixTarget")
 
         for mode_id, _, _, _ in BAKE_MODES:
             for type_id, _, _, _ in BAKE_TYPES:
@@ -37,7 +38,7 @@ class SuiteParameterMatrix(unittest.TestCase):
                         builder.add_objects(self.obj)
 
                         if mode_id == 'SELECT_ACTIVE':
-                            builder.setting.active_object = self.obj
+                            builder.setting.active_object = target
 
                         job = builder.build()
                         queue = JobPreparer.prepare_execution_queue(bpy.context, [job])

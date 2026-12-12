@@ -1,10 +1,10 @@
 # BakeNexus 路线图 / Roadmap
 
-## 1. 当前版本 (v1.0.0) - 稳定发布 ✅
+## 1. 当前版本 (v1.0.1) - 数据保护与兼容性修复
 - **核心定位**：从实验性脚本转向工业级稳定的 Blender 插件。
 - **完成项**：
   - 全面品牌重塑 (BakeTool -> BakeNexus：bl_idname、文档、Manifest、README 已完成)。
-  - 完善的自动化验证套件（158 测试用例，12 个 Blender 版本 100% 通过）。
+  - 184 项自动化测试，本轮扩展包在 Blender 4.2.14、4.5.3、5.0.1 各通过 184 项。
   - 支持 UDIM、Selected-to-Active、自定义通道打包、ORM 打包。
   - 修复了渲染参数透传、可见性污染和内存泄露问题。
   - **Blender 5.0 专项适配**：解决了 Compositor Node API 变更导致的全黑/崩溃问题，并验证了降噪管线。
@@ -17,7 +17,7 @@
   - **预览材质可靠性**：新增 `RestorePreviewMaterialsHandler`，崩溃后加载文件自动恢复原始材质。
   - **CI 管道加固**：verify job 解析 JSON 报告阻断失败；lint 失败生效；路径分隔符修复跨平台兼容性。
   - **错误日志治理**：`bake_error_log` 添加 8000 字符滚动窗口，防止场景内存无限膨胀。
-  - **上下文物联网**：`core/api.py` 支持可选的 `context` 参数，headless/API 模式安全调用。
+  - **上下文传递**：`core/api.py` 支持可选的 `context` 参数。
   - 更多修复详情见 `CHANGELOG.md` 和 `STYLE_GUIDE_ANALYSIS.md`。
 - **外部审计修复与收尾 (2026-08-17)**：
   - **4 个阻断级缺陷修复**：扩展 ID 统一为 `baketool`（B-01）；中文翻译 locale 迁移 `zh_HANS` 并保留 `zh_CN` 运行时别名（B-02）；移除 5 个无引擎实现的 Mesh 通道与 `height` 孤岛数据（B-03）；发布包补齐 `dev_tools/` 使随包 Safety Audit 可用（B-04）。
@@ -92,6 +92,11 @@
 - **UDIM**：主 tile 与全部 tile 共用面覆盖检测内核，边界点不再误算入相邻 tile；单个 mesh 的多 tile 直接烘焙经逐 tile 像素验证；多对象 UDIM 与多 tile 后处理在准备阶段明确拒绝。
 - **发布链**：注册使用 `ExitStack` 逐项回滚；崩溃记录仅保留本进程诊断，不按旧索引续跑；自检与 CI 统一要求有效报告且覆盖预期版本全集；历史审查归档不再打入发布包。
 - **验证**：5 版本 173 项测试 0 失败 0 错误（3.3.21 跳过 6、3.6.23 跳过 5，均为 tomllib/UDIM 像素检测的版本差异）；发布候选 69 文件通过官方 validate，解压后独立 173/173；隔离桌面实测安装启停、旧预设、预览、取消重试、像素、导出和保存重开。
+
+## 7.7 v1.0.1 整改与验收 (2026-12-12)
+
+- 限定烘焙目标，保护原材质、图像和节点组；重复烘焙逐图提交，移除预设自动保存退出动作。
+- 修正自动 UV 应用与 USD 导出；普通作业添加对象跳过 UDIM 扫描，前台通道之间响应取消。详见 `CHANGELOG.md`。
 
 ## 8. 短期计划 (v1.1.x) - 生产力增强
 - **通道实装补齐（2026-08-16 外部审计立项，最高优先）**：v1.0.0 从 `BAKE_CHANNEL_INFO["MESH"]` 移除了 `Vertex Color / Curvature / Slope / Thickness / Select` 五个无引擎实现的通道（静默产出黑图）以及不可达的 `height` 元数据；v1.1 需为其补齐真实生成路径（节点逻辑或 BMesh 分析）后重新挂出。`mesh_settings` 的 `contrast/direction/invert` RNA 字段已按 v1.1 预留（`property.py` 有注释保护），重实装无需预设迁移。实施时必须走 `TECHNICAL_GUIDE.md` §5.4.5 检查单——`test_channel_pipeline_alignment` 会强制引擎路径同步落地。

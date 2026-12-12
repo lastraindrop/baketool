@@ -223,6 +223,7 @@ def apply_baked_result(
     task_base_name: str,
     *,
     temporary: bool = False,
+    baked_uv=None,
 ) -> Optional[bpy.types.Object]:
     """Create or update a baked result object with applied textures.
 
@@ -282,8 +283,16 @@ def apply_baked_result(
         for c in new_obj.users_collection:
             c.objects.unlink(new_obj)
         col.objects.link(new_obj)
+        new_obj.select_set(False)
 
     new_obj["is_bt_result"] = not temporary
+    if baked_uv is not None:
+        layers = new_obj.data.uv_layers
+        # Exporters often use UV0 regardless of the Blender active layer.
+        layer = layers[0] if layers else layers.new(name="BakeUV")
+        layer.data.foreach_set("uv", baked_uv)
+        layer.active = layer.active_render = True
+        new_obj.data.update()
 
     first_val = next(iter(task_images.values()))
     if isinstance(first_val, dict):

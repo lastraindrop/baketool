@@ -2,6 +2,15 @@
 
 本文件记录 BakeNexus 在正式发布前的主要版本变化。/This file records major version changes before official release.
 
+## 1.0.1 - 2026-12-12
+
+### 数据保护与兼容性修复 / Data protection and compatibility
+- 限定节点和批量烘焙的对象、材质与写入图像，保留静音连线和原生 Bake 设置；隔离 Cage 属性和降噪合成组，移除自动保存退出动作。
+- 批次预检重名、目录和动画设置；按图暂存并替换输出，失败时保护上次结果。自动 UV 传递给应用与导出副本，适配 Blender 5.0 USD。
+- 普通作业添加对象时跳过 UDIM 扫描；通道之间响应取消，减少打包缓存。后台 CLI 要求明确的外存路径，拒绝无法执行的降噪请求。
+
+- 新增 11 项回归测试，共 184 项。Blender 4.2.14、4.5.3、5.0.1 本机验证通过；3.3、3.6 仅做源码兼容验证。
+
 ## 1.0.0 - 2026-12-01
 ### 发布前二次独立审计整改：资源所有权、成功语义与发布链 / Second Independent Audit: Ownership, Success Semantics & Release Chain
 

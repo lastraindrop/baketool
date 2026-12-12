@@ -32,6 +32,196 @@ class SuiteProductionWorkflow(unittest.TestCase):
     def tearDown(self):
         cleanup_scene()
 
+    def color_job(self, obj):
+        builder = JobBuilder("Audit").resolution(16).add_objects(obj)
+        builder.setting.device = "CPU"
+        builder.setting.name_setting = "OBJECT"
+        for ch in builder.setting.channels:
+            ch.enabled = ch.id == "color"
+        return builder.job
+
+    def run_job(self, job):
+        errors = []
+        queue = JobPreparer.prepare_execution_queue(bpy.context, [job], errors=errors)
+        self.assertTrue(queue, errors)
+        results = BakeStepRunner(bpy.context).run(queue[0], errors=errors)
+        self.assertFalse(errors)
+        self.assertTrue(results)
+        return results[0]["image"]
+
+    def sentinel(self, material):
+        tree = material.node_tree
+        tex = tree.nodes.new("ShaderNodeTexImage")
+        image = bpy.data.images.new("UserArt", 16, 16)
+        image.generated_color = (0, 0, 1, 1)
+        tex.image = image
+        tree.nodes.active = tex
+        return image
+
+    def test_node_bake_isolates_selection_and_slots(self):
+        other = create_test_object("Other")
+        obj = create_test_object("Target", mat_count=2)
+        other.select_set(True)
+        obj.data.polygons[0].material_index = 1
+        images = [self.sentinel(m) for m in (other.active_material, obj.data.materials[1])]
+        before = [im.pixels[:] for im in images]
+        tree = obj.active_material.node_tree
+        tree.nodes.active = tree.nodes.new("ShaderNodeRGB")
+        settings = bpy.context.scene.BakeJobs.node_bake_settings
+        settings.res_x = settings.res_y = 16
+        settings.use_external_save = False
+        self.assertIn("FINISHED", bpy.ops.baketool.selected_node_bake())
+        self.assertEqual([im.pixels[:] for im in images], before)
+        self.assertEqual(set(bpy.context.selected_objects), {obj, other})
+
+    def test_stale_target_and_missing_output(self):
+        other = create_test_object("Other")
+        obj = create_test_object("Real")
+        image = self.sentinel(other.active_material)
+        before = image.pixels[:]
+        job = self.color_job(obj)
+        job.setting.active_object = other
+        job.setting.bake_mode = "COMBINE_OBJECT"
+        self.assertEqual(self.run_job(job).name, "Real_color")
+        self.assertEqual(image.pixels[:], before)
+        job.setting.bake_mode = "SINGLE_OBJECT"
+        tree = obj.active_material.node_tree
+        tree.nodes.remove(tree.get_output_node("CYCLES"))
+        self.sentinel(obj.active_material)
+        self.assertFalse(JobPreparer.prepare_execution_queue(bpy.context, [job]))
+
+    def test_surface_and_native_bake_state(self):
+        scene = bpy.context.scene
+        obj = create_test_object("Surface", color=(1, 0, 0, 1))
+        tree = obj.active_material.node_tree
+        shader = tree.nodes.new("ShaderNodeBsdfPrincipled")
+        shader.inputs["Base Color"].default_value = (0, 1, 0, 1)
+        tree.links.new(shader.outputs[0], tree.get_output_node("CYCLES").inputs[0])
+        tree.links.new(tree.nodes.new("ShaderNodeValue").outputs[0], shader.inputs["Metallic"]).is_muted = True
+        native = scene.render.bake
+        original = native.use_selected_to_active, scene.cycles.bake_type
+        try:
+            native.use_selected_to_active = True
+            scene.cycles.bake_type = "NORMAL"
+            image = self.run_job(self.color_job(obj))
+            self.assertGreater(max(image.pixels[:][1::4]), 0.95)
+            self.assertLess(max(image.pixels[:][0::4]), 0.05)
+            self.assertTrue(shader.inputs["Metallic"].links[0].is_muted)
+            self.assertTrue(native.use_selected_to_active)
+            self.assertEqual(scene.cycles.bake_type, "NORMAL")
+        finally:
+            native.use_selected_to_active, scene.cycles.bake_type = original
+
+    def test_failed_rebake_and_name_collision(self):
+        from ..core.engine import BakePassExecutor
+        obj = create_test_object("Rebake", color=(1, 0, 0, 1))
+        job = self.color_job(obj)
+        s = job.setting
+        s.use_external_save, s.external_save_path = True, self.temp_dir
+        image = self.run_job(job)
+        path = Path(image.filepath)
+        before = image.pixels[:], path.read_bytes()
+        step = JobPreparer.prepare_execution_queue(bpy.context, [job])[0]
+        for target in (patch.object(BakePassExecutor, "_execute_blender_bake_op", return_value=False),
+                       patch.object(Path, "replace", side_effect=OSError("injected"))):
+            errors = []
+            with target:
+                self.assertFalse(BakeStepRunner(bpy.context).run(step, errors=errors))
+            self.assertTrue(errors)
+            self.assertEqual((image.pixels[:], path.read_bytes()), before)
+        for ch in s.channels:
+            ch.enabled = ch.id in {"color", "rough"}
+            ch.suffix = "_same"
+        self.assertFalse(JobPreparer.prepare_execution_queue(bpy.context, [job]))
+
+    def test_smart_uv_survives_on_copy_only(self):
+        obj = create_test_object("Smart")
+        obj.data.uv_layers.remove(obj.data.uv_layers.active)
+        other = create_test_object("Selected")
+        job = self.color_job(obj)
+        job.setting.apply_to_scene = job.setting.use_auto_uv = True
+        self.run_job(job)
+        self.assertFalse(obj.data.uv_layers)
+        self.assertEqual(set(bpy.context.selected_objects), {other})
+        self.assertEqual(bpy.context.active_object, other)
+        layer = bpy.data.objects["Smart_Baked"].data.uv_layers.active
+        self.assertTrue(layer.active_render)
+        self.assertGreater(len({tuple(d.uv) for d in layer.data}), 2)
+
+    def test_usd_export_writes_model(self):
+        if bpy.app.version < (4, 2):
+            self.skipTest("Extension USD export requires Blender 4.2+")
+        job = self.color_job(create_test_object("RealUSD"))
+        s = job.setting
+        s.use_external_save, s.external_save_path = True, self.temp_dir
+        s.export_model, s.export_format = True, "USD"
+        for bind in (True, False):
+            s.export_textures_with_model = bind
+            self.run_job(job)
+            path = Path(self.temp_dir) / "RealUSD.usd"
+            self.assertGreater(path.stat().st_size, 0)
+            path.unlink()
+
+    def test_cage_preserves_existing_point_attribute(self):
+        from ..core.cage_analyzer import CageAnalyzer
+        low = create_test_object("Low")
+        high = create_test_object("High")
+        attrs = low.data.color_attributes
+        layer = attrs.new(name="BT_CAGE_ERROR", type="BYTE_COLOR", domain="POINT")
+        layer.data[0].color = (0, 0, 1, 1)
+        self.assertTrue(CageAnalyzer.run_raycast_analysis(bpy.context, low, [high])[0])
+        self.assertEqual(tuple(attrs["BT_CAGE_ERROR"].data[0].color), (0, 0, 1, 1))
+
+    def test_invalid_output_settings(self):
+        job = self.color_job(create_test_object("Path"))
+        job.setting.use_external_save = True
+        self.assertFalse(JobPreparer.prepare_execution_queue(bpy.context, [job]))
+        job.setting.use_external_save = False
+        job.setting.bake_motion = True
+        self.assertFalse(JobPreparer.prepare_execution_queue(bpy.context, [job]))
+
+    def test_cancel_between_channels_restores_scene(self):
+        from types import SimpleNamespace
+        from ..core.execution import BakeModalOperator
+        scene = bpy.context.scene
+        obj = create_test_object("Interrupt")
+        job = self.color_job(obj)
+        for ch in job.setting.channels:
+            ch.enabled = ch.id in {"color", "rough"}
+        job.setting.apply_to_scene = True
+        op = BakeModalOperator()
+        op.bake_queue = JobPreparer.prepare_execution_queue(bpy.context, [job])
+        op.total_steps = len(op.bake_queue)
+        op._step_images, op._step_errors, op._channel_index = {}, [], 0
+        op._original_scene = scene
+        op._original_frame, op._original_subframe = scene.frame_current, scene.frame_subframe
+        scene.is_baking = True
+        try:
+            for key in ("TIMER", "ESC", "Y"):
+                status = op.modal(bpy.context, SimpleNamespace(type=key, value="PRESS"))
+            self.assertEqual(status, {"CANCELLED"})
+            self.assertFalse(scene.is_baking)
+            self.assertEqual(len(op._step_images), 1)
+            self.assertNotIn("Interrupt_Baked", bpy.data.objects)
+            self.assertEqual(len(obj.data.uv_layers), 1)
+            self.assertFalse(any(n.get("is_bt_temp") for n in obj.active_material.node_tree.nodes))
+        finally:
+            scene.is_baking = False
+
+    def test_preset_cannot_request_exit(self):
+        from ..preset_handler import load_preset_into_jobs_manager
+        jobs = bpy.context.scene.BakeJobs
+        self.assertTrue(load_preset_into_jobs_manager(jobs, {"setting": {"save_and_quit": True}}))
+        self.assertFalse(getattr(jobs.jobs[0].setting, "save_and_quit", False))
+
+    def test_non_udim_add_skips_mesh_scan(self):
+        from ..core.common import manage_objects_logic
+        obj = create_test_object("NoScan")
+        s = JobBuilder().setting
+        with patch("baketool.core.udim_utils.detect_object_udim_tile") as scan:
+            manage_objects_logic(s, "ADD", [obj])
+            scan.assert_not_called()
+
     def test_modal_preview_and_saved_pixels_match(self):
         from ..core.execution import BakeModalOperator
 

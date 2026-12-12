@@ -164,6 +164,11 @@ def summarize_cli_result(returncode, stdout, parsed_report):
         return False, "runner_error"
     if failures or errors:
         return False, "test_fail"
+    skipped = summary.get("skipped", 0)
+    if type(skipped) is not int or not 0 <= skipped < total:
+        return False, "runner_error"
+    if summary.get("passed", total - skipped) != total - skipped:
+        return False, "runner_error"
     return (True, "ok") if returncode == 0 else (False, "runner_error")
 
 
@@ -280,7 +285,7 @@ def write_summary_reports(
     }
 
     with report_path.open("w", encoding="utf-8") as handle:
-        handle.write("BAKENEXUS v1.0.0 CROSS-VERSION TEST REPORT\n")
+        handle.write("BAKENEXUS CROSS-VERSION TEST REPORT\n")
         handle.write("=" * 60 + "\n")
         handle.write(f"Generated: {payload['timestamp']}\n")
         handle.write(f"Test Mode: {mode_label}\n")
@@ -399,7 +404,7 @@ def main():
     missing_paths = [path for path in blender_paths if not Path(path).exists()]
 
     print("\n" + "=" * 80)
-    print("      BAKENEXUS v1.0.0 CROSS-VERSION TEST SUITE")
+    print("      BAKENEXUS CROSS-VERSION TEST SUITE")
     print("=" * 80)
     print(f"  Test Mode: {'Verification' if args.verification else 'Unit Tests'}")
     if args.suite != "all":

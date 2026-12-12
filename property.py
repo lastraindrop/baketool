@@ -426,7 +426,6 @@ class BakedImageResult(bpy.types.PropertyGroup):
 class BakeJobSetting(bpy.types.PropertyGroup):
     """Core settings container for a single bake job: targets, channels, output."""
 
-    save_and_quit: props.BoolProperty(default=False, name="Save And Quit")
     apply_to_scene: props.BoolProperty(default=False, name="Apply Bake")
 
     # Global / Backward compatibility toggles
@@ -526,7 +525,7 @@ class BakeJobSetting(bpy.types.PropertyGroup):
 
     path_valid: props.BoolProperty(
         name="Path Valid",
-        default=True,
+        default=False,
         options={"SKIP_SAVE"},
         description="Internal cache for export path validity",
     )

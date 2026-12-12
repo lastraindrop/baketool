@@ -149,7 +149,10 @@ class UVLayoutManager:
             if new_uv:
                 new_uv.active = True
                 new_uv.active_render = True
-                self.created_layers.append((obj, new_uv))
+                # Switching to edit mode invalidates the RNA layer wrapper.
+                self.created_layers.append((obj, new_uv.name))
+            else:
+                self.objects_to_skip.add(obj)
 
     def _process_layout(self):
         s = self.settings
@@ -230,21 +233,23 @@ class UVLayoutManager:
         finally:
             # Restore selection state
             try:
+                if context.object and context.object.mode != "OBJECT":
+                    bpy.ops.object.mode_set(mode="OBJECT")
                 bpy.ops.object.select_all(action="DESELECT")
                 for o in prev_sel:
                     if o and o.name in bpy.data.objects:
                         o.select_set(True)
-                if prev_act and prev_act.name in bpy.data.objects:
-                    context.view_layer.objects.active = prev_act
+                context.view_layer.objects.active = prev_act
             except (AttributeError, RuntimeError, ReferenceError) as e:
                 logger.debug(
                     f"BakeNexus: Failed to restore selection in UV manager: {e}"
                 )
 
     def _restore_state(self):
-        for obj, layer in self.created_layers:
+        for obj, name in self.created_layers:
             try:
-                if obj and layer and layer.name in obj.data.uv_layers:
+                layer = obj.data.uv_layers.get(name)
+                if layer:
                     obj.data.uv_layers.remove(layer)
             except (KeyError, ReferenceError, AttributeError):
                 pass

@@ -809,6 +809,8 @@ class BAKE_PT_BakePanel(bpy.types.Panel):
         r = col.row(align=True)
         r.prop(s, "bake_motion", text="Animation", icon="RENDER_ANIMATION", toggle=True)
         if s.bake_motion:
+            if not s.use_external_save:
+                col.label(text="Animation requires external save", icon="ERROR")
             sub = col.box()
             r = sub.row(align=True)
             r.prop(s, "bake_motion_use_custom", text="Custom", toggle=True)

@@ -129,12 +129,12 @@ blender -b --factory-startup --python automation/cli_runner.py -- --suite produc
 - 输入校验、对象上下文、失败清理：`negative`
 - 翻译键提取、词典回写、多语言显示：`localization`
 
-## 3.1 ??????`.github/workflows/`?
+## 3.1 持续集成与发布（`.github/workflows/`）
 
-- `test.yml`?push/PR ???12 ? Blender ???? + verify??????????+ lint + style-check?
-- `release.yml`??? `v*` ????????? release tag ????? `build_release_zip.py` ?? ZIP????? `extension validate`??????????????????? ZIP ???? Release?
+- `test.yml`：推送和 PR 触发多版本测试、验证与静态检查。
+- `release.yml`：推送 `v*` 标签或手动指定已有发布标签时，按标签检出并核对 manifest 版本，构建 ZIP、运行 `extension validate`、测试解压包。上传前需要已有对应的 GitHub Release；如尚未创建，请在创建后手动指定该标签重跑。
 
-?? workflow ?????? `summarize_cli_result()` ?????????"??????????"??????????? `docs/RELEASE_CHECKLIST.md` ????????
+`summarize_cli_result()` 会拒绝全跳过报告。正式发布的解压包还要求零跳过；人工检查见 `docs/RELEASE_CHECKLIST.md`。
 
 ## 4. `automation/multi_version_test.py`
 
@@ -226,6 +226,7 @@ blender -b scene.blend --python-exit-code 1 -P automation/headless_bake.py -- --
 
 - 只会运行当前 `.blend` 中已有的 BakeNexus 作业
 - 不会自动新建 Job
+- 每个 Job 必须启用外部保存并设置目录，或传入 `--output`。后台无法执行合成器降噪，启用时 CLI 会在烘焙前报错。
 - 不会替代更复杂的任务调度系统
 - 若未找到可运行 Job，会直接退出并提示 `No jobs to run. Exiting.`
 - 任一步骤、通道或请求的导出未完成时以非零状态退出；已写出的贴图保留

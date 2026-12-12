@@ -93,17 +93,18 @@ def pack_channels_numpy(
         result_arr = np.zeros((num_pixels, 4), dtype=np.float32)
         result_arr[:, 3] = 1.0
 
-        def get_arr(img):
-            return _get_cached_array(img, array_cache)
-
         any_packed = False
         for idx, src_img in channel_map.items():
             if not src_img or idx < 0 or idx > 3:
                 return False
-            src_arr = get_arr(src_img)
+            # Terminal packing consumes one source at a time; don't retain four RGBA copies.
+            src_arr = array_cache.pop(src_img, None) if array_cache is not None else None
+            if src_arr is None:
+                src_arr = get_image_pixels_as_numpy(src_img)
             if src_arr is None or src_arr.shape[0] != num_pixels:
                 return False
             result_arr[:, idx] = src_arr[:, 0]
+            del src_arr
             any_packed = True
 
         if any_packed:

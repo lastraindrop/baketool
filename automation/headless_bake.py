@@ -83,6 +83,14 @@ def main():
             job.setting.external_save_path = args.output
             job.setting.use_external_save = True
 
+    for job in jobs_to_run:
+        if not job.setting.use_external_save or not job.setting.external_save_path.strip():
+            print(f"Error: {job.name} requires external save or --output.", file=sys.stderr)
+            return False
+        if job.setting.use_denoise:
+            print(f"Error: {job.name} requests denoising unavailable in background mode.", file=sys.stderr)
+            return False
+
     print(f"BakeNexus CLI: Starting {len(jobs_to_run)} jobs...")
 
     # Execution Queue using standard preparer

@@ -6,7 +6,7 @@ BakeNexus 是一个面向 Blender 的专业贴图烘焙插件套件。
 > [!CAUTION]
 > **严正申明与风险公示 (Project Disclaimer)**
 >
-> 1. **开发背景 (Development Context)**: 本项目目前由 **lastraindrop** 一人利用业余时间维护。代码逻辑大量依赖 **vibecode (AI 辅助开发)** 完成。虽然通过了 170+ 自动化测试，但 AI 生成的逻辑在极端边缘场景或复杂生产环境下可能存在不可预知的行为。/This project is currently maintained by **lastraindrop** in spare time. While 170+ automated tests pass, AI-generated code may have unpredictable behavior in edge cases.
+> 1. **开发背景 (Development Context)**: 本项目由 **lastraindrop** 利用业余时间维护，开发过程中大量使用 AI 辅助。/Maintained by **lastraindrop** in spare time with extensive AI assistance.
 >
 > 2. **稳定性状态 (Stability Status)**: BakeNexus 尚处于**早期验证阶段 (Experimental Prototype)**。它在"实验室环境"下表现良好，但严重缺乏大规模用户实战验证。/BakeNexus is in **early verification stage**. It performs well in lab environment but lacks large-scale production validation.
 >
@@ -39,18 +39,19 @@ BakeNexus 是一个面向 Blender 的专业贴图烘焙插件套件。
 
 | Item | Value |
 |------|-------|
-| 插件版本 /Plugin Version | `1.0.0` |
+| 插件版本 /Plugin Version | `1.0.1` |
 | Manifest | `blender_manifest.toml` (Extensions) |
 | 正式扩展最低版本 /Extension Min Version | Blender 4.2.0+ |
-| 源码/Legacy 验证覆盖 /Source & Legacy Tested Versions | 3.3.21, 3.6.23, 4.2.14, 4.3.2, 4.4.3, 4.5.3, 5.0.1, 5.1.0 |
+| 本轮扩展包测试 /Extension tests | 4.2.14, 4.5.3, 5.0.1（各 184/184） |
+| 源码兼容验证 /Legacy source checks | 3.3.21, 3.6.23 |
 
 ## 安装 /Installation
 
 ### 从发布包安装 /From Release Package
 
 1. 下载发布 ZIP /Download release ZIP
-2. Blender: `Edit > Preferences > Add-ons` → `Install...`
-3. 选择 ZIP /Select ZIP → `Install Add-on`
+2. Blender 4.2+: `Edit > Preferences > Add-ons` → 右上角菜单 /Top-right menu → `Install from Disk...`
+3. 选择 ZIP /Select ZIP → `Install from Disk`
 4. 启用 BakeNexus /Enable BakeNexus
 
 ### 从源码安装 /From Source
@@ -128,7 +129,7 @@ blender -b scene.blend --python-exit-code 1 -P automation/headless_bake.py -- --
 blender -b scene.blend --python-exit-code 1 -P automation/headless_bake.py -- --output "C:/baked"
 ```
 
-> 注意 /Note: `headless_bake.py` 会自动注册插件。需要在 .blend 中已有保存的 Job 配置。/Auto-registers plugin. Requires saved Job config in .blend.
+> `headless_bake.py` 会自动注册插件。请先在 `.blend` 中保存 Job，关闭降噪，并配置外部保存目录或传入 `--output`。/The script registers the add-on automatically. Save the job in the `.blend`, disable denoising and configure external saving or pass `--output`.
 
 ## 文档导航 /Documentation
 

@@ -77,23 +77,14 @@ class CageAnalyzer:
 
         # Deal with Vertex Colors (Color Attributes in 3.2+)
         vcol_name = "BT_CAGE_ERROR"
+        normal_matrix = low_matrix.to_3x3().inverted_safe().transposed()
 
         # Compatibility layer: use color_attributes if available (Blender 3.2+)
         if hasattr(mesh, "color_attributes"):
-            vcol = mesh.color_attributes.get(vcol_name)
-            if not vcol:
-                vcol = mesh.color_attributes.new(
-                    name=vcol_name, type="BYTE_COLOR", domain="CORNER"
-                )
-            mesh.color_attributes.active = vcol
-            color_data = vcol.data
+            layers = mesh.color_attributes
         else:
             # Fallback for <3.2
-            vcol = mesh.vertex_colors.get(vcol_name)
-            if not vcol:
-                vcol = mesh.vertex_colors.new(name=vcol_name)
-            mesh.vertex_colors.active = vcol
-            color_data = vcol.data
+            layers = mesh.vertex_colors
 
         error_count = 0
         total_verts = len(mesh.vertices)
@@ -101,7 +92,7 @@ class CageAnalyzer:
 
         for v in mesh.vertices:
             world_co = low_matrix @ v.co
-            world_no = (low_matrix.to_3x3() @ v.normal).normalized()
+            world_no = (normal_matrix @ v.normal).normalized()
 
             # Cage shoots ray INWARDS (from extrude pos towards original pos)
             ray_origin = world_co + (world_no * extrusion)
@@ -120,14 +111,19 @@ class CageAnalyzer:
                 vert_errors[v.index] = True
                 error_count += 1
 
-        # Apply colors to loops
-        for poly in mesh.polygons:
-            for loop_index in poly.loop_indices:
-                v_idx = mesh.loops[loop_index].vertex_index
-                if vert_errors[v_idx]:
-                    color_data[loop_index].color = (1.0, 0.0, 0.0, 1.0)  # Red
-                else:
-                    color_data[loop_index].color = (1.0, 1.0, 1.0, 1.0)  # White
+        # Blender uniquifies the name; a pre-existing layer belongs to the user.
+        if hasattr(mesh, "color_attributes"):
+            vcol = layers.new(name=vcol_name, type="BYTE_COLOR", domain="CORNER")
+        else:
+            vcol = layers.new(name=vcol_name)
+        try:
+            for loop in mesh.loops:
+                failed = vert_errors[loop.vertex_index]
+                vcol.data[loop.index].color = (1, 0, 0, 1) if failed else (1, 1, 1, 1)
+            layers.active = vcol
+        except (RuntimeError, IndexError, ValueError, TypeError):
+            layers.remove(vcol)
+            raise
 
         # 3. Viewport Feedback
         if auto_switch_vp:

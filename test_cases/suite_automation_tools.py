@@ -72,6 +72,9 @@ class SuiteAutomationTools(unittest.TestCase):
         self.assertEqual(command[-2:], ["--json", "report.json"])
 
     def test_summarize_cli_result_prefers_json_report(self):
+        self.assertFalse(multi_version_test.summarize_cli_result(
+            0, "", {"summary": {"total": 4, "failures": 0, "errors": 0, "skipped": 4}}
+        )[0])
         # Case 1: Success scenario
         success, reason = multi_version_test.summarize_cli_result(
             0, "", {"summary": {"total": 4, "failures": 0, "errors": 0}}

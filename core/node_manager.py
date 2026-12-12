@@ -38,30 +38,24 @@ def bake_node_to_image(
     from .image_manager import link_saved_image, set_image, save_image
     from .common import safe_context_override
 
-    if not (material and node):
+    obj = context.active_object
+    if not (material and node and obj and obj.active_material == material):
         logger.warning("bake_node_to_image: Invalid material or node")
         return None
 
     img_name = f"{material.name}_{node.name}"
     previous_image = bpy.data.images.get(img_name)
-    img = set_image(img_name, settings.res_x, settings.res_y)
+    img = set_image(img_name, settings.res_x, settings.res_y, stage=True)
 
     from .common import SceneSettingsContext
 
     try:
         with SceneSettingsContext("scene", {"engine": "CYCLES"}, scene=context.scene):
-            with safe_context_override(context, context.active_object):
+            with safe_context_override(context, obj, [obj]):
                 with NodeGraphHandler([material]) as h:
+                    h.setup_protection([obj])
                     tree = material.node_tree
-                    out = next(
-                        (
-                            n
-                            for n in tree.nodes
-                            if n.bl_idname == "ShaderNodeOutputMaterial"
-                            and n.is_active_output
-                        ),
-                        None,
-                    )
+                    out = h._find_output(tree)
                     if out:
                         tex = h.session_nodes[material]["tex"]
                         emi = h.session_nodes[material]["emi"]
@@ -69,6 +63,7 @@ def bake_node_to_image(
                         tree.nodes.active = tex
                         tree.links.new(node.outputs[0], emi.inputs[0])
                         tree.links.new(emi.outputs[0], out.inputs[0])
+                        h.verify_targets(img)
 
                         result = bpy.ops.object.bake(
                             type="EMIT",
@@ -100,8 +95,9 @@ def bake_node_to_image(
                     else:
                         raise RuntimeError("The material has no active output node.")
 
-            return img
-    except (AttributeError, KeyError, ReferenceError, RuntimeError) as e:
+            from .image_manager import commit_image
+            return commit_image(img)
+    except (AttributeError, KeyError, ReferenceError, RuntimeError, TypeError, ValueError) as e:
         if isinstance(e, RuntimeError):
             logger.error(f"Bake operation failed: {e}")
         else:
@@ -151,16 +147,26 @@ class NodeGraphHandler:
         self.temp_logic_nodes = {}
         self.temp_attributes = []
         self.original_links = {}
+        self.surface_sources = {}
         self.original_active_nodes = {}
+        self.protected = {}
         self.protection_image = None
 
     def __enter__(self):
         for mat in self.materials:
+            if mat.library or not mat.node_tree:
+                raise RuntimeError(f"Cannot safely modify material: {mat.name}")
             tree = mat.node_tree
-            links_data = []  # List of (from_socket, to_socket) pairs
-            for link in tree.links:
-                links_data.append((link.from_socket, link.to_socket))
-            self.original_links[mat] = links_data
+            out = self._find_output(tree)
+            if not out:
+                raise RuntimeError(f"Missing Material Output: {mat.name}")
+            self.original_links[mat] = [
+                (link.from_socket, link.to_socket, link.is_muted) for link in tree.links
+            ]
+            self.surface_sources[mat] = [
+                (link.from_socket, link.to_socket, link.is_muted)
+                for link in out.inputs[0].links
+            ]
             self.original_active_nodes[mat] = tree.nodes.active
 
         try:
@@ -215,30 +221,17 @@ class NodeGraphHandler:
                         pass
                 self.temp_logic_nodes[mat] = []
 
-        # 2. Restore original links
-        for mat, links_data in self.original_links.items():
+        # Recreate missing connections only. Untouched links retain their identity and flags.
+        for mat, active in self.original_active_nodes.items():
             if not mat or not hasattr(mat, "node_tree") or not mat.node_tree:
                 continue
             tree = mat.node_tree
 
-            # HI-08: Surgical link restoration instead of full clear if possible,
-            # but for simplicity and reliability of BSDF redirection, we use clear with protection.
+            for source, target, muted in self.original_links.get(mat, ()):
+                if not target.is_linked:
+                    tree.links.new(source, target).is_muted = muted
             try:
-                tree.links.clear()
-            except (ReferenceError, RuntimeError):
-                continue
-
-            for from_sock, to_sock in links_data:
-                try:
-                    # Verify both sockets and their nodes still exist
-                    if (from_sock and from_sock.node and from_sock.node.name in tree.nodes and
-                        to_sock and to_sock.node and to_sock.node.name in tree.nodes):
-                        tree.links.new(from_sock, to_sock)
-                except (ReferenceError, KeyError, AttributeError, RuntimeError):
-                    # Individual link failure shouldn't stop others
-                    pass
-            try:
-                tree.nodes.active = self.original_active_nodes.get(mat)
+                tree.nodes.active = active
             except (ReferenceError, RuntimeError):
                 pass
 
@@ -280,21 +273,33 @@ class NodeGraphHandler:
                 continue
             for s in obj.material_slots:
                 m = s.material
-                if m and m.use_nodes and m not in active_set:
-                    if m.library:
-                        continue
+                if not m or not m.use_nodes or m.library or not m.node_tree:
+                    raise RuntimeError(f"Unsafe material slot on {obj.name}")
+                if m in active_set and m not in self.session_nodes:
+                    raise RuntimeError(f"No bake target for {m.name}")
+                if m not in active_set and m not in self.protected:
+                    self.original_active_nodes[m] = m.node_tree.nodes.active
                     if self.protection_image is None:
                         self.protection_image = bpy.data.images.new(
                             SYSTEM_NAMES["DUMMY_IMG"], 32, 32, alpha=True
                         )
                         self.protection_image["is_bt_temp"] = True
-                    self._add_node(
+                    self.protected[m] = self._add_node(
                         m,
                         "ShaderNodeTexImage",
                         image=self.protection_image,
                         name=SYSTEM_NAMES["PROTECTION_NODE"],
                         label=SYSTEM_NAMES["PROTECTION_LABEL"],
                     )
+                    m.node_tree.nodes.active = self.protected[m]
+
+    def verify_targets(self, image):
+        for mat, nodes in self.session_nodes.items():
+            if mat.node_tree.nodes.active != nodes["tex"] or nodes["tex"].image != image:
+                raise RuntimeError(f"Unbound bake target: {mat.name}")
+        for mat, node in self.protected.items():
+            if mat.node_tree.nodes.active != node or node.image != self.protection_image:
+                raise RuntimeError(f"Unprotected material: {mat.name}")
 
     def setup_for_pass(
         self,
@@ -319,7 +324,7 @@ class NodeGraphHandler:
             tree = mat.node_tree
             out_n = self._find_output(tree)
             if not out_n or mat not in self.session_nodes:
-                continue
+                raise RuntimeError(f"Missing bake output: {mat.name}")
 
             for n in self.temp_logic_nodes[mat]:
                 try:
@@ -338,9 +343,9 @@ class NodeGraphHandler:
             # earlier EMIT pass leaks its temporary shader into native passes.
             for link in list(out_n.inputs[0].links):
                 tree.links.remove(link)
-            for from_sock, to_sock in self.original_links.get(mat, []):
+            for from_sock, to_sock, muted in self.surface_sources.get(mat, []):
                 if to_sock == out_n.inputs[0]:
-                    tree.links.new(from_sock, to_sock)
+                    tree.links.new(from_sock, to_sock).is_muted = muted
 
             needs_emit = (
                 bake_pass == "EMIT"
@@ -350,6 +355,8 @@ class NodeGraphHandler:
             )
 
             if needs_emit:
+                for link in list(emi_n.inputs[0].links):
+                    tree.links.remove(link)
                 tree.links.new(emi_n.outputs[0], out_n.inputs[0])
                 src = None
                 if mesh_type:
@@ -367,6 +374,9 @@ class NodeGraphHandler:
 
                 if src:
                     tree.links.new(src, emi_n.inputs[0])
+                else:
+                    raise RuntimeError(f"No source for {mat.name}: {socket_name}")
+        self.verify_targets(image)
 
     def _create_node_group_logic(self, mat: bpy.types.Material, s: Any) -> Optional[bpy.types.NodeSocket]:
         es = getattr(s, "extension_settings", None)
@@ -409,6 +419,8 @@ class NodeGraphHandler:
 
     def _find_output(self, tree: bpy.types.NodeTree) -> Optional[bpy.types.Node]:
         """Find the active material output node."""
+        if hasattr(tree, "get_output_node"):
+            return tree.get_output_node("CYCLES")
         for n in tree.nodes:
             if n.bl_idname == "ShaderNodeOutputMaterial" and n.is_active_output:
                 return n
@@ -420,10 +432,13 @@ class NodeGraphHandler:
         self, mat: bpy.types.Material, socket_name: str, settings: Any
     ) -> Optional[bpy.types.NodeSocket]:
         """Find the node socket that serves as the source for a PBR channel."""
-        tree = mat.node_tree
-        bsdf = next(
-            (n for n in tree.nodes if n.bl_idname == "ShaderNodeBsdfPrincipled"), None
-        )
+        source = next((sock for sock, _, muted in self.surface_sources[mat] if not muted), None)
+        seen = set()
+        while source and source.node.type == "REROUTE" and source.node not in seen:
+            seen.add(source.node)
+            source = next((link.from_socket for link in source.node.inputs[0].links if not link.is_muted), None)
+        shader = source.node if source else None
+        bsdf = shader if shader and shader.type == "BSDF_PRINCIPLED" else None
         found = None
         if bsdf:
             for cand in BSDF_COMPATIBILITY_MAP.get(socket_name, [socket_name]):
@@ -432,22 +447,14 @@ class NodeGraphHandler:
                     break
 
         if not found and socket_name in {"color", "emi"}:
-            emi = next(
-                (
-                    n
-                    for n in tree.nodes
-                    if n.bl_idname == "ShaderNodeEmission"
-                    and not n.get("is_bt_temp", False)
-                ),
-                None,
-            )
+            emi = shader if shader and shader.type == "EMISSION" else None
             if emi:
                 found = emi.inputs["Color"]
 
-        src = None
-        if found and found.is_linked:
-            src = found.links[0].from_socket
-        else:
+        if not bsdf and not found:
+            raise RuntimeError(f"Unsupported Surface shader: {mat.name} / {socket_name}")
+        src = next((link.from_socket for link in found.links if not link.is_muted), None) if found else None
+        if not src:
             val = (
                 found.default_value
                 if found
@@ -464,7 +471,7 @@ class NodeGraphHandler:
         if settings and socket_name == "rough" and settings.rough_inv:
             inv = self._add_node(mat, "ShaderNodeInvert")
             inv.inputs[0].default_value = 1.0
-            tree.links.new(src, inv.inputs[1])
+            mat.node_tree.links.new(src, inv.inputs[1])
             src = inv.outputs[0]
         return src
 

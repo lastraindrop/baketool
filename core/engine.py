@@ -16,7 +16,7 @@ from .common import (
     apply_baked_result,
     log_error,
 )
-from .image_manager import link_saved_image, set_image, save_image
+from .image_manager import commit_image, link_saved_image, output_filename, result_name, set_image, save_image
 from .math_utils import (
     get_image_pixels_as_numpy,
     process_pbr_numpy,
@@ -151,10 +151,11 @@ class BakePostProcessor:
             return
 
         # 1. Ensure temporary scene exists
-        tmp_scene = reuse_scene or bpy.data.scenes.new(name=SYSTEM_NAMES["DENOISE_SCENE"])
-        is_temp = reuse_scene is None
+        is_temp = reuse_scene is None or not reuse_scene.get("is_bt_denoise")
+        tmp_scene = bpy.data.scenes.new(name=SYSTEM_NAMES["DENOISE_SCENE"]) if is_temp else reuse_scene
         try:
             tmp_scene.render.engine = "CYCLES"
+            tmp_scene.cycles.samples = 1
             tmp_scene.render.resolution_x = image.size[0]
             tmp_scene.render.resolution_y = image.size[1]
             tmp_scene.render.resolution_percentage = 100
@@ -162,10 +163,7 @@ class BakePostProcessor:
             tree = compat.get_compositor_tree(tmp_scene)
 
             if not tree:
-                logger.error(
-                    "BakeNexus: Could not find or create compositor node tree for denoising."
-                )
-                return
+                raise RuntimeError("Could not create compositor node tree for denoising.")
 
             nodes = tree.nodes
             links = tree.links
@@ -200,52 +198,30 @@ class BakePostProcessor:
             # 3. Execute "render" to process pixels
             # Safety: use provided context override
             with context.temp_override(scene=tmp_scene):
-                bpy.ops.render.render(scene=tmp_scene.name)
-
-            viewer_img = bpy.data.images.get(SYSTEM_NAMES["VIEWER_IMG"])
-            if not viewer_img:
-                # Fallback: search for any viewer-like image (B5 compatibility)
-                viewer_img = next(
-                    (img for img in bpy.data.images if "viewer" in img.name.lower()),
-                    None,
-                )
-
-            if viewer_img:
-                # Compatibility: avoid stale user references caused by
-                # removing the Viewer node.
-                if (
-                    viewer_img.size[0] == image.size[0]
-                    and viewer_img.size[1] == image.size[1]
-                ):
-                    try:
-                        if not compat.is_blender_5() and hasattr(image, "gl_free"):
-                            image.gl_free()
-
-                        image.pixels.foreach_set(viewer_img.pixels)
-                        image.update()
-                    except (AttributeError, RuntimeError) as e:
-                        logger.error(
-                            f"Failed to write back denoised pixels: {e}"
-                        )
+                if "FINISHED" not in bpy.ops.render.render(scene=tmp_scene.name):
+                    raise RuntimeError("Denoise render cancelled.")
+            viewer_img = next((i for i in bpy.data.images if i.type == "COMPOSITING"), None)
+            if not viewer_img or tuple(viewer_img.size) != tuple(image.size):
+                raise RuntimeError("Missing or incompatible compositor viewer image.")
+            image.pixels.foreach_set(get_image_pixels_as_numpy(viewer_img).ravel())
+            image.update()
 
         finally:
-            # Important: Only remove if we created it locally
             if is_temp:
-                try:
-                    if tmp_scene.use_nodes:
-                        for attr in ["node_tree", "compositing_node_group"]:
-                            tree = getattr(tmp_scene, attr, None)
-                            if tree and hasattr(tree, "nodes"):
-                                tree.nodes.clear()
-                    camera = tmp_scene.camera
-                    if camera and camera.name.startswith(SYSTEM_NAMES["DENOISE_CAMERA"]):
-                        camera_data = camera.data
-                        bpy.data.objects.remove(camera, do_unlink=True)
-                        if camera_data and camera_data.users == 0:
-                            bpy.data.cameras.remove(camera_data, do_unlink=True)
-                    bpy.data.scenes.remove(tmp_scene, do_unlink=True)
-                except (ReferenceError, RuntimeError) as e:
-                    logger.debug(f"Failed to remove temp scene '{tmp_scene.name}': {e}")
+                BakePostProcessor.cleanup_scene(tmp_scene)
+
+    @staticmethod
+    def cleanup_scene(scene):
+        group = getattr(scene, "compositing_node_group", None)
+        camera = scene.camera
+        bpy.data.scenes.remove(scene, do_unlink=True)
+        if group and not group.users:
+            bpy.data.node_groups.remove(group)
+        if camera and not camera.users:
+            data = camera.data
+            bpy.data.objects.remove(camera)
+            if not data.users:
+                bpy.data.cameras.remove(data)
 
 
 class BakeStepRunner:
@@ -270,13 +246,16 @@ class BakeStepRunner:
         self.context = context if context else bpy.context
         self.scene = scene if scene else self.context.scene
 
-    def run(self, step: BakeStep, state_mgr: Any = None, queue_idx: int = 0, *, errors=None) -> List[Dict[str, Any]]:
+    def run(self, step: BakeStep, state_mgr: Any = None, queue_idx: int = 0, *,
+            errors=None, channel_index=None, baked_images=None) -> List[Dict[str, Any]]:
         """Execute a single Step and return the generated results.
 
         Args:
             step: The bake step configuration (namedtuple).
             state_mgr: Optional state manager for progress tracking.
             queue_idx: Index of the step in the execution queue.
+            channel_index: Modal callers run one channel per timer event.
+            baked_images: Completed channel images shared across modal events.
 
         Returns:
             List[Dict[str, Any]]: List of dicts containing image data and metadata.
@@ -294,19 +273,24 @@ class BakeStepRunner:
             scene.frame_set(f_info["frame"])
 
         results: List[Dict[str, Any]] = []
-        baked_images: Dict[str, bpy.types.Image] = {}
+        if baked_images is None:
+            baked_images = {}
+        final = channel_index is None or channel_index == len(channels) - 1
         array_cache: Dict[bpy.types.Image, np.ndarray] = {}
 
-        uv_objects = list(task.objects)
-        if task.active_obj and task.active_obj not in uv_objects:
-            uv_objects.append(task.active_obj)
+        uv_objects = [task.active_obj] if job.setting.bake_mode == "SELECT_ACTIVE" else list(task.objects)
+        baked_uv = None
 
         with ExitStack() as stack:
             stack.enter_context(BakeContextManager(self.context, job.setting))
+            stack.enter_context(UVLayoutManager(uv_objects, job.setting, self.context))
+            if job.setting.use_auto_uv and (job.setting.apply_to_scene or job.setting.export_model):
+                layer = task.active_obj.data.uv_layers.active
+                baked_uv = np.empty(len(layer.data) * 2, dtype=np.float32)
+                layer.data.foreach_get("uv", baked_uv)
             stack.enter_context(
                 safe_context_override(self.context, task.active_obj, task.objects)
             )
-            stack.enter_context(UVLayoutManager(uv_objects, job.setting, self.context))
 
             udim_tiles = (
                 get_active_uv_udim_tiles(task.objects)
@@ -317,30 +301,19 @@ class BakeStepRunner:
                 return results
             handler = stack.enter_context(NodeGraphHandler(task.materials))
 
-            handler.setup_protection(task.objects, task.materials)
+            handler.setup_protection(uv_objects, task.materials)
 
             # Persistent denoise scene for the duration of this step
             denoise_scene = None
-            if job.setting.use_denoise:
+            if job.setting.use_denoise and not bpy.app.background:
                 denoise_scene = bpy.data.scenes.new(name=SYSTEM_NAMES["DENOISE_SCENE"])
-
-                def cleanup_denoise_scene(s):
-                    if s and s.name in bpy.data.scenes:
-                        try:
-                            camera = s.camera
-                            if camera and camera.name.startswith(SYSTEM_NAMES["DENOISE_CAMERA"]):
-                                camera_data = camera.data
-                                bpy.data.objects.remove(camera, do_unlink=True)
-                                if camera_data and camera_data.users == 0:
-                                    bpy.data.cameras.remove(camera_data, do_unlink=True)
-                            bpy.data.scenes.remove(s, do_unlink=True)
-                        except (ReferenceError, RuntimeError):
-                            pass
-
-                stack.callback(cleanup_denoise_scene, denoise_scene)
+                denoise_scene["is_bt_denoise"] = True
+                stack.callback(BakePostProcessor.cleanup_scene, denoise_scene)
 
             total_ch = len(channels)
-            for i, c in enumerate(channels):
+            indices = range(total_ch) if channel_index is None else (channel_index,)
+            for i in indices:
+                c = channels[i]
                 # Update UI status with channel info
                 scene.bake_status = (
                     f"[{i + 1}/{total_ch}] Baking {c['name']} - {task.base_name}"
@@ -367,18 +340,14 @@ class BakeStepRunner:
                 bake_duration = time.time() - start_time
 
                 if img:
-                    if job.setting.use_denoise:
-                        scene.bake_status = (
-                            f"[{i + 1}/{total_ch}] Denoising {c['name']}..."
-                        )
-                        BakePostProcessor.apply_denoise(
-                            self.context, img, reuse_scene=denoise_scene
-                        )
-
-                    save_start = time.time()
                     try:
+                        if job.setting.use_denoise:
+                            scene.bake_status = f"[{i + 1}/{total_ch}] Denoising {c['name']}..."
+                            BakePostProcessor.apply_denoise(self.context, img, reuse_scene=denoise_scene)
+                        save_start = time.time()
                         path = self._handle_save(job.setting, task, img, f_info)
-                    except RuntimeError as error:
+                    except (RuntimeError, ValueError, TypeError, OSError) as error:
+                        BakePassExecutor._cleanup_failed_image(img, True)
                         errors.append(f"{job.name} / {task.base_name} / {c['name']}: {error}")
                         continue
                     baked_images[BakePassExecutor.get_result_key(c)] = img
@@ -412,7 +381,7 @@ class BakeStepRunner:
                 else:
                     errors.append(f"{job.name} / {task.base_name}: no image for {c['name']}.")
 
-            if job.setting.use_packing:
+            if final and job.setting.use_packing:
                 scene.bake_status = f"Packing Channels... - {task.base_name}"
                 try:
                     packed_res = self._handle_channel_packing(
@@ -426,19 +395,18 @@ class BakeStepRunner:
                 else:
                     errors.append(f"{job.name} / {task.base_name}: channel packing failed.")
 
-        if not errors:
-                try:
-                    applied = self._handle_post_bake(job, task, baked_images, f_info)
-                except RuntimeError as error:
-                    applied = False
-                    logger.exception("Could not apply baked result: %s", error)
-                if not applied:
-                    errors.append(f"{job.name} / {task.base_name}: could not apply or export the baked result.")
+        if final and not errors:
+            try:
+                applied = self._handle_post_bake(job, task, baked_images, f_info, baked_uv)
+            except RuntimeError as error:
+                applied = False
+                logger.exception("Could not apply baked result: %s", error)
+            if not applied:
+                errors.append(f"{job.name} / {task.base_name}: could not apply or export the baked result.")
 
-        if not f_info:
-            for result in results:
-                if result["path"]:
-                    link_saved_image(result["image"])
+        if final and not f_info and job.setting.use_external_save:
+            for image in baked_images.values():
+                link_saved_image(image)
         return results
 
     def _handle_save(self, s: Any, task: BakeTask, img: bpy.types.Image, f_info: Optional[Dict]) -> str:
@@ -477,6 +445,7 @@ class BakeStepRunner:
                 raise RuntimeError(f"Failed to save baked image '{img.name}'.")
         else:
             img.pack()
+        commit_image(img)
         return path
 
     def _handle_channel_packing(
@@ -512,14 +481,18 @@ class BakeStepRunner:
         pack_name = f"{task.base_name}{s.pack_suffix}"
         pack_img = set_image(
             pack_name, s.res_x, s.res_y, alpha=True, space="Non-Color",
-            use_udim=(s.bake_mode == "UDIM"), udim_tiles=udim_tiles, setting=s
+            use_udim=(s.bake_mode == "UDIM"), udim_tiles=udim_tiles, setting=s, stage=True
         )
 
         if pack_channels_numpy(pack_img, pack_map, array_cache):
             bake_duration = time.time() - start_time
 
             save_start = time.time()
-            path = self._handle_save(s, task, pack_img, f_info)
+            try:
+                path = self._handle_save(s, task, pack_img, f_info)
+            except (RuntimeError, ValueError, TypeError, OSError):
+                BakePassExecutor._cleanup_failed_image(pack_img, True)
+                raise
             save_duration = time.time() - save_start
 
             baked_images["PACKED"] = pack_img
@@ -539,9 +512,10 @@ class BakeStepRunner:
                     "device": "CPU",
                 },
             }
+        BakePassExecutor._cleanup_failed_image(pack_img, True)
         return None
 
-    def _handle_post_bake(self, job: Any, task: BakeTask, baked_images: Dict, f_info: Optional[Dict]) -> bool:
+    def _handle_post_bake(self, job: Any, task: BakeTask, baked_images: Dict, f_info: Optional[Dict], baked_uv=None) -> bool:
         """Handle apply to scene and export model after baking is done.
 
         Args:
@@ -558,6 +532,7 @@ class BakeStepRunner:
         res_obj = apply_baked_result(
             self.context, task.active_obj, baked_images, setting, task.base_name,
             temporary=not setting.apply_to_scene,
+            baked_uv=baked_uv,
         )
         if not res_obj:
             return False
@@ -707,9 +682,53 @@ class JobPreparer:
         for job in jobs:
             s = job.setting
             objs = [o.bakeobject for o in s.bake_objects if o.bakeobject]
-            active = s.active_object or next((o for o in objs if o.type == "MESH"), None)
+            active = s.active_object if s.bake_mode == "SELECT_ACTIVE" else next(iter(objs), None)
             queue.extend(JobPreparer._prepare_job(context, job, objs, active, errors))
 
+        return JobPreparer._check_outputs(context, queue, errors)
+
+    @staticmethod
+    def _check_outputs(context, queue, errors):
+        owners, files, models = {}, set(), set()
+        try:
+            for step in queue:
+                s, task, frame = step.job.setting, step.task, step.frame_info
+                names = [BakePassExecutor.image_name(task, c) for c in step.channels]
+                if s.use_packing:
+                    names.append(result_name(task.base_name + s.pack_suffix))
+                if s.use_external_save:
+                    directory = Path(bpy.path.abspath(s.external_save_path)).resolve()
+                    if s.create_new_folder:
+                        directory /= bpy.path.clean_name(s.folder_name).strip("._ ") or "BakeNexus_Output"
+                    if s.export_model:
+                        model = directory / f"{bpy.path.clean_name(task.base_name)}.{s.export_format.lower()}"
+                        if model in files:
+                            raise ValueError(f"Duplicate model path: {model}")
+                        files.add(model)
+                if s.apply_to_scene:
+                    if task.base_name in models:
+                        raise ValueError(f"Duplicate result object: {task.base_name}_Baked")
+                    models.add(task.base_name)
+                if len(set(names)) != len(names):
+                    raise ValueError(f"{task.base_name}: duplicate channel output. Change prefix or suffix.")
+                for name in names:
+                    # Each frame of one task shares one image, but never a file.
+                    if owners.setdefault(name, task) is not task:
+                        raise ValueError(f"Duplicate bake image: {name}. Change naming or suffix.")
+                    if s.use_external_save:
+                        filename = output_filename(
+                            name, s.external_save_format, bool(frame), frame["save_idx"] if frame else 0,
+                            frame["digits"] if frame else 4, s.bake_motion_separator, s.bake_mode == "UDIM",
+                        )
+                        path = directory / filename
+                        if path in files:
+                            raise ValueError(f"Duplicate bake path: {path}")
+                        files.add(path)
+        except (OSError, ValueError) as exc:
+            log_error(context, str(exc))
+            if errors is not None:
+                errors.append(str(exc))
+            return []
         return queue
 
     @staticmethod
@@ -775,11 +794,16 @@ class JobPreparer:
         """
         s = job.setting
         objs = [o.bakeobject for o in s.bake_objects if o.bakeobject]
-
         if not objs:
             return ValidationResult(
                 False, UI_MESSAGES["JOB_SKIPPED_NO_OBJS"].format(job.name), job.name
             )
+        if s.use_external_save and not s.external_save_path.strip():
+            return ValidationResult(False, f"{job.name}: choose an output directory.", job.name)
+        if s.bake_motion and not s.use_external_save:
+            return ValidationResult(False, f"{job.name}: animation requires external save.", job.name)
+        if any(o.type != "MESH" for o in objs):
+            return ValidationResult(False, f"{job.name}: bake objects must be meshes.", job.name)
 
         if s.bake_mode == "UDIM" and len(objs) > 1:
             return ValidationResult(
@@ -787,7 +811,7 @@ class JobPreparer:
             )
 
         if s.bake_mode == "SELECT_ACTIVE":
-            if not s.active_object:
+            if not s.active_object or s.active_object.type != "MESH" or s.active_object in objs:
                 return ValidationResult(
                     False,
                     UI_MESSAGES["JOB_SKIPPED_NO_TARGET"].format(job.name),
@@ -797,8 +821,8 @@ class JobPreparer:
         missing_from_view_layer = JobPreparer._get_objects_outside_view_layer(
             objs,
             view_layer=view_layer,
-            active_object=s.active_object,
-            cage_object=getattr(s, "cage_object", None),
+            active_object=s.active_object if s.bake_mode == "SELECT_ACTIVE" else None,
+            cage_object=s.cage_object if s.bake_mode == "SELECT_ACTIVE" else None,
         )
         if missing_from_view_layer:
             return ValidationResult(
@@ -828,13 +852,14 @@ class JobPreparer:
                     job.name,
                 )
 
-        active = s.active_object if s.active_object else objs[0]
-        if active and active.type != "MESH":
-            mesh_objs = [o for o in objs if o.type == "MESH"]
-            if not mesh_objs:
-                return ValidationResult(
-                    False, UI_MESSAGES["JOB_SKIPPED_NO_MESH"].format(job.name), job.name
-                )
+        for obj in dict.fromkeys([*objs, s.active_object] if s.bake_mode == "SELECT_ACTIVE" else objs):
+            if not obj.material_slots and s.bake_mode != "SINGLE_OBJECT":
+                return ValidationResult(False, f"{job.name}: no materials on {obj.name}.", job.name)
+            for slot in obj.material_slots:
+                mat = slot.material
+                if (not mat or mat.library or not mat.use_nodes or not mat.node_tree
+                        or not mat.node_tree.get_output_node("CYCLES")):
+                    return ValidationResult(False, f"{job.name}: invalid or read-only material on {obj.name}.", job.name)
 
         return ValidationResult(True, "", job.name)
 
@@ -915,7 +940,8 @@ class JobPreparer:
         active = active_object if runtime_setting.bake_mode == "SELECT_ACTIVE" else (
             active_object if active_object in bake_objs else next(iter(bake_objs), None)
         )
-        return JobPreparer._prepare_job(context, runtime_job, bake_objs, active, errors)
+        queue = JobPreparer._prepare_job(context, runtime_job, bake_objs, active, errors)
+        return JobPreparer._check_outputs(context, queue, errors)
 
     @staticmethod
     def _build_frame_list(setting: Any, scene: bpy.types.Scene) -> List[Optional[Dict]]:
@@ -1108,13 +1134,16 @@ class BakePassExecutor:
         cls._cleanup_failed_image(img, remove_datablock=cleanup_on_failure)
         return None
 
+    @staticmethod
+    def image_name(task, c_config):
+        custom_name = f"_{c_config['name']}" if c_config["id"] == "CUSTOM" else ""
+        return result_name(f"{c_config['prefix']}{task.base_name}{custom_name}{c_config['suffix']}")
+
     @classmethod
     def _create_target_image(cls, setting, task, c_config, udim_tiles):
         prop = c_config["prop"]
         target_cs, is_float = cls._get_color_settings(setting, prop, c_config)
-        custom_name = f"_{c_config['name']}" if c_config["id"] == "CUSTOM" else ""
-        img_name = f"{c_config['prefix']}{task.base_name}{custom_name}{c_config['suffix']}"
-        previous_image = bpy.data.images.get(img_name)
+        img_name = cls.image_name(task, c_config)
 
         tile_resolutions = {}
         if setting.bake_mode == "UDIM":
@@ -1137,8 +1166,9 @@ class BakePassExecutor:
             udim_tiles=udim_tiles,
             tile_resolutions=tile_resolutions,
             setting=setting,
+            stage=True,
         )
-        return img, img != previous_image
+        return img, True
 
     @classmethod
     def _run_blender_bake_pipeline(
@@ -1207,17 +1237,19 @@ class BakePassExecutor:
         try:
             is_special = (mesh_type is not None) or (chan_id == "CUSTOM")
             bake_type = "EMIT" if is_special else bake_pass
-            compat.set_bake_type(scene, bake_type)
 
             params = {
                 "type": bake_type,
                 "margin": setting.margin,
                 "use_clear": setting.use_clear_image,
                 "target": compat.get_bake_target(),
+                "use_selected_to_active": setting.bake_mode == "SELECT_ACTIVE",
+                "use_cage": False,
             }
 
             if bake_type == "NORMAL":
                 normal_settings = prop.normal_settings
+                params.update(normal_r="POS_X", normal_g="POS_Y", normal_b="POS_Z")
                 params["normal_space"] = (
                     "OBJECT" if normal_settings.object_space else "TANGENT"
                 )
@@ -1249,7 +1281,8 @@ class BakePassExecutor:
             bake_settings = BakePassExecutor._get_pass_filter_settings(
                 setting, prop, bake_type
             )
-            with SceneSettingsContext("bake", bake_settings, scene=scene):
+            with SceneSettingsContext("bake", bake_settings, scene=scene), \
+                    SceneSettingsContext("cycles", {"bake_type": bake_type}, scene=scene):
                 result = bpy.ops.object.bake(**params)
             if "FINISHED" not in result:
                 log_error(context, f"Bake Error {chan_id}: Blender cancelled the bake.")
@@ -1552,7 +1585,7 @@ class ModelExporter:
                 logger.info(f"Exported: {setting.export_format} -> {abs_filepath}")
                 return True
             return False
-        except (RuntimeError, IOError) as e:
+        except (RuntimeError, IOError, TypeError, ValueError) as e:
             logger.exception(f"Export Error: {e}")
             return False
         finally:
@@ -1625,9 +1658,13 @@ class ModelExporter:
                 usd_params = {
                     "filepath": f"{abs_filepath}.usd",
                     "export_materials": use_tex,
-                    "export_textures": use_tex,
                 }
-                if "selected_objects_only" in bpy.ops.wm.usd_export.get_rna_type().properties:
+                props = bpy.ops.wm.usd_export.get_rna_type().properties
+                if "export_textures_mode" in props:
+                    usd_params["export_textures_mode"] = "NEW" if use_tex else "KEEP"
+                elif "export_textures" in props:
+                    usd_params["export_textures"] = use_tex
+                if "selected_objects_only" in props:
                     usd_params["selected_objects_only"] = True
                 return "selected_objects_only" in usd_params and "FINISHED" in bpy.ops.wm.usd_export(**usd_params)
             logger.error("BakeNexus: USD Export failed - Not supported in this Blender build or addon disabled.")

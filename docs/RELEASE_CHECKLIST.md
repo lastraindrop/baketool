@@ -11,7 +11,7 @@
 - 确认 `doc_url` 和 `tracker_url` 不再使用占位地址。
 - 确认 `__init__.py` 中 `bl_info["warning"]` 已更新为发布版（非 Beta 提示）。
 
-## 2. 代码规范与一致性
+## 1.1 代码规范与一致性
 
 - 确认无 bare `except:` 子句残留（应已清零）。
 - 确认核心烘焙、数据和资源路径的 `except Exception` 已收紧为具体类型；仅插件注册/注销等顶层隔离边界可保留带日志的广泛捕获，并应有明确理由。
@@ -25,7 +25,7 @@
 ## 2. 仓库整洁度
 
 - 删除或忽略本次发布不需要携带的临时文件。
-- 确认没有残留 `__pycache__`、`test_output` 等运行期目录。
+- 确认分发包不含 `__pycache__`、`test_output` 等运行期目录；实测记录保存在本地归档中。
 - 确认工作区内没有残留 `blender.crash.txt`、`crash_log.txt`、临时截图或类似一次性调试文件。
 - 确认不将本地临时验证脚本误带入发布。
 - 确认最新验证报告已归档，旧的临时报告已清理或忽略。
@@ -143,7 +143,7 @@ blender -b --factory-startup --python-exit-code 1 \
 
 源码目录全绿但解压包有任一项失败时不得放行；两项验证均为硬性门槛。报告中的测试总数以当次实际运行结果为准，不沿用历史数字。
 
-**自动化发布流程（2026-12-01 起）**：`.github/workflows/release.yml` 在推送 `v*` 标签（或手动填写已有 release tag）时构建 ZIP、运行官方 validate、解压后跑全套测试、校验报告，然后把 ZIP 附加到同名 GitHub Release。推送标签前仍应完成本清单的本地检查；CI 不替代人工烟测。
+**自动化发布流程**：`.github/workflows/release.yml` 按标签检出，要求标签为 `v<manifest 版本>`。官方校验通过且解压包测试零失败、零错误、零跳过后，上传 ZIP 和 SHA256SUMS.txt 到同名的已有 GitHub Release。若标签先创建，请在创建 Release 后指定该标签手动重跑。只推送 `main` 不会发布附件。
 
 ## 9. 发布说明
 

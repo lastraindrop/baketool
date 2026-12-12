@@ -6,12 +6,43 @@ standard and UDIM textures, memory-efficient clearing, and safe disk storage.
 
 import bpy
 import logging
+import hashlib
+import shutil
+import tempfile
 from pathlib import Path
 from contextlib import contextmanager
 from typing import Optional, List, Dict, Tuple, Any
 from ..constants import FORMAT_SETTINGS
 
 logger = logging.getLogger(__name__)
+
+
+def result_name(name):
+    """Keep the suffix significant even on Blender versions with 63-byte ID names."""
+    candidate = name
+    index = 0
+    while True:
+        raw = candidate.encode("utf8")
+        if len(raw) > 63:
+            candidate = raw[:50].decode("utf8", "ignore") + "_" + hashlib.sha256(raw).hexdigest()[:12]
+        image = bpy.data.images.get(candidate)
+        if not image or (not image.library and image.get("is_bt_result")):
+            return candidate
+        index += 1
+        candidate = f"{name}_Bake{index}"
+
+
+def commit_image(image):
+    """Only redirect existing references after a complete bake and save."""
+    name = image.get("_bt_pending_name")
+    if name:
+        del image["_bt_pending_name"]
+        previous = bpy.data.images.get(name)
+        if previous and not previous.library and previous.get("is_bt_result"):
+            previous.user_remap(image)
+            bpy.data.images.remove(previous)
+        image.name = name
+    return image
 
 
 def _clean_path_component(value: str, fallback: str) -> str:
@@ -176,6 +207,7 @@ def set_image(
     tile_resolutions: Optional[Dict[int, Tuple[int, int]]] = None,
     context: Optional[bpy.types.Context] = None,
     setting: Optional[Any] = None,
+    stage: bool = False,
 ) -> bpy.types.Image:
     """Get or create an image with specified settings.
 
@@ -199,9 +231,26 @@ def set_image(
     """
     if context is None:
         context = bpy.context
-    image = _get_or_create_image_base(
-        name, x, y, alpha, full, use_udim, tile_resolutions
-    )
+    if stage:
+        name = result_name(name)
+    previous = bpy.data.images.get(name)
+    pending = stage and previous and not previous.library and previous.get("is_bt_result")
+    if pending and not clear and previous.source != "SEQUENCE":
+        if previous.is_float != full or (previous.source == "TILED") != use_udim:
+            raise ValueError("Enable Clear when changing image precision or tile mode.")
+        image = previous.copy()
+        if not use_udim:
+            # Image.copy() alone can omit unsaved pixel edits.
+            from .math_utils import get_image_pixels_as_numpy
+            image.pixels.foreach_set(get_image_pixels_as_numpy(previous).ravel())
+        if tuple(image.size) != (x, y):
+            image.scale(x, y)
+    else:
+        image = _get_or_create_image_base(
+            name, x, y, alpha, full, use_udim, tile_resolutions, fresh=stage
+        )
+    if pending:
+        image["_bt_pending_name"] = name
 
     image.file_format = "PNG"
 
@@ -255,12 +304,13 @@ def _get_or_create_image_base(
     full: bool,
     use_udim: bool,
     tile_resolutions: Optional[Dict[int, Tuple[int, int]]],
+    fresh=False,
 ) -> bpy.types.Image:
     """Get or create base image datablock."""
-    image = bpy.data.images.get(name)
+    image = None if fresh else bpy.data.images.get(name)
 
     if image and (
-        not image.get("is_bt_result", False)
+        image.library or not image.get("is_bt_result", False)
         or image.source == "SEQUENCE"
         or (image.source == "TILED") != use_udim
         or image.is_float != full
@@ -308,6 +358,8 @@ def _physical_clear_pixels(
     Uses NumPy broadcast assignment to avoid creating large temporary arrays.
     """
     image.generated_color = basiccolor
+    if image.source == "GENERATED" and not image.is_dirty:
+        return
     if image.source != "TILED":
         import numpy as np
 
@@ -417,6 +469,48 @@ def _touch_udim_buffer_v3(image: bpy.types.Image) -> bpy.types.Image:
     return image
 
 
+def output_filename(name, file_format, motion=False, frame=0, fillnum=4, separator="_", tiled=False):
+    ext = FORMAT_SETTINGS.get(file_format, {"extensions": [".png"]})["extensions"][0]
+    base = _clean_path_component(name, "bake_result")
+    if motion:
+        if any(char in separator for char in '/\\:*?"<>|'):
+            raise ValueError("Invalid animation separator.")
+        base += separator + str(frame).zfill(fillnum)
+    return base + (".<UDIM>" if tiled else "") + ext
+
+
+def _save_atomic(image, filepath, scene):
+    """Render away from the destination; roll back already replaced tiles on failure."""
+    with tempfile.TemporaryDirectory(dir=filepath.parent, prefix=".bt-") as staging:
+        temp = Path(staging) / filepath.name
+        image.save_render(str(temp), scene=scene)
+        files = [temp]
+        if image.source == "TILED":
+            files = [temp.with_name(temp.name.replace("<UDIM>", str(t.number))) for t in image.tiles]
+        if not files or any(not f.is_file() or not f.stat().st_size for f in files):
+            raise OSError("Blender did not write every requested image.")
+        replaced = []
+        try:
+            for f in files:
+                dest = filepath.parent / f.name
+                backup = None
+                if dest.exists() and not dest.is_file():
+                    raise OSError(f"Not a regular file: {dest}")
+                if len(files) > 1 and dest.exists():
+                    backup = f.with_name(f.name + ".old")
+                    shutil.copy2(dest, backup)
+                f.replace(dest)
+                if len(files) > 1:
+                    replaced.append((dest, backup))
+        except OSError:
+            for dest, backup in reversed(replaced):
+                if backup:
+                    backup.replace(dest)
+                else:
+                    dest.unlink(missing_ok=True)
+            raise
+
+
 def save_image(
     image: bpy.types.Image,
     path: str = "//",
@@ -460,7 +554,7 @@ def save_image(
     Returns:
         Optional[str]: Absolute path to saved file or None if failed.
     """
-    if not image or not save:
+    if not image or not save or (not destination and not path.strip()):
         return None
 
     explicit_path = Path(bpy.path.abspath(destination)) if destination else None
@@ -482,11 +576,8 @@ def save_image(
     if file_format in FORMAT_SETTINGS:
         ext = FORMAT_SETTINGS[file_format]["extensions"][0]
 
-    safe_image_name = _clean_path_component(image.name, "bake_result")
-    fname = explicit_path.name if explicit_path else (
-        f"{safe_image_name}{separator}{str(frame).zfill(fillnum)}{ext}"
-        if motion
-        else f"{safe_image_name}{ext}"
+    fname = explicit_path.name if explicit_path else output_filename(
+        image.get("_bt_pending_name", image.name), file_format, motion, frame, fillnum, separator
     )
 
     if image.source == "TILED" and "<UDIM>" not in fname:
@@ -517,7 +608,7 @@ def save_image(
             "exr_codec": exr_code,
             "tiff_codec": tiff_codec,
         }, scene=scene):
-            image.save_render(abs_path, scene=scene)
+            _save_atomic(image, filepath, scene)
     except (OSError, RuntimeError, AttributeError, ValueError) as e:
         logger.error(f"Save failed: {e}")
         return None
