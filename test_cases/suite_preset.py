@@ -302,6 +302,83 @@ class SuitePresetAndState(unittest.TestCase):
         PropertyIO().from_dict(restored, data)
         self.assertEqual(len(restored.custom_bake_channels), 0)
 
+    def test_library_keeps_reset_and_chinese_enum_strings(self):
+        """A populated library needs both a reset item and persistent RNA strings."""
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from types import SimpleNamespace
+        from .. import property as props_module
+
+        with TemporaryDirectory() as temp:
+            path = Path(temp) / "样例.json"
+            path.write_text("{}", encoding="utf8")
+            addon = SimpleNamespace(preferences=SimpleNamespace(library_path=temp))
+            prefs = SimpleNamespace(addons={props_module.__package__: addon})
+            context = SimpleNamespace(preferences=prefs)
+            items = props_module.get_library_preset_items(None, context)
+            again = props_module.get_library_preset_items(None, context)
+            self.assertEqual([item[0] for item in items], ["NONE", str(path.resolve())])
+            self.assertEqual([item[-1] for item in items], [0, 1])
+            for index in range(3):
+                self.assertIs(items[1][index], again[1][index])
+
+    def test_from_dict_preserves_non_ascii_channel_names(self):
+        """Non-ASCII names must survive a round-trip on both channel collections."""
+        bj = bpy.context.scene.BakeJobs
+        bj.jobs.clear()
+        io = PropertyIO()
+
+        io.from_dict(bj, {"jobs": [
+            {
+                "name": "任务甲",
+                "setting": {
+                    "channels": [
+                        {"id": "color", "name": "基础色"},
+                        {"id": "normal", "name": "法线"},
+                    ]
+                },
+                "custom_bake_channels": [
+                    {"name": "自定义一"},
+                    {"name": "自定义二"},
+                ],
+            },
+            {
+                "name": "任务乙",
+                "setting": {
+                    "channels": [
+                        {"id": "color", "name": "固有色"},
+                        {"id": "rough", "name": "粗糙度"},
+                    ]
+                },
+                "custom_bake_channels": [
+                    {"name": "自定义三"},
+                ],
+            },
+        ]})
+
+        expected_jobs = ["任务甲", "任务乙"]
+        expected_channels = [["基础色", "法线"], ["固有色", "粗糙度"]]
+        expected_custom = [["自定义一", "自定义二"], ["自定义三"]]
+        self.assertEqual([job.name for job in bj.jobs], expected_jobs)
+
+        data = io.to_dict(bj)
+        self.assertEqual(
+            [[c["name"] for c in item["setting"]["channels"]] for item in data["jobs"]],
+            expected_channels
+        )
+        self.assertEqual(
+            [[c["name"] for c in item["custom_bake_channels"]] for item in data["jobs"]],
+            expected_custom
+        )
+
+        bj.jobs.clear()
+        io.from_dict(bj, data)
+
+        self.assertEqual([job.name for job in bj.jobs], expected_jobs)
+        for job, names, custom in zip(bj.jobs, expected_channels, expected_custom):
+            self.assertEqual([c.name for c in job.setting.channels], names)
+            self.assertEqual([c.name for c in job.custom_bake_channels], custom)
+
     def test_failed_preset_preserves_jobs_and_other_jobs_own_their_sources(self):
         first = JobBuilder("Keep first")
         manager = bpy.context.scene.BakeJobs

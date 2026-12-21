@@ -1,16 +1,16 @@
 schema_version = "1.0.0"
 
 id = "baketool"
-version = "1.0.1"
+version = "1.0.2"
 name = "BakeNexus"
-tagline = "Professional Texture Baking Pipeline for Blender"
+tagline = "Bake PBR textures, pack channels and export meshes in batches"
 maintainer = "lastraindrop"
 type = "add-on"
 license = ["SPDX:GPL-3.0-or-later"]
-description = "Comprehensive baking tool for Blender, supporting single objects, selected-to-active, UDIM, and custom channel packing"
+copyright = ["2026 lastraindrop"]
 blender_version_min = "4.2.0"
 website = "https://github.com/lastraindrop/baketool"
-tags = ["Render", "Pipeline"]
+tags = ["Bake", "Material", "Pipeline"]
 
 [permissions]
-files = "Required for saving baked textures and export results"
+files = "Read and write presets, baked textures, models and diagnostics"

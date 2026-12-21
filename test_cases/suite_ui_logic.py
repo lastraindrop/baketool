@@ -35,6 +35,24 @@ class SuiteUILogic(unittest.TestCase):
     def tearDown(self):
         cleanup_scene()
 
+    def test_output_panel_icons_exist_in_running_blender(self):
+        """An invalid header icon prevents the rest of the panel from drawing."""
+        from ..ui import BAKE_PT_BakePanel
+
+        manager = bpy.context.scene.BakeJobs
+        self.addCleanup(setattr, manager, "open_saves", manager.open_saves)
+        manager.open_saves = True
+        self.addCleanup(manager.jobs.remove, len(manager.jobs))
+        settings = manager.jobs.add().setting
+        settings.use_external_save = True
+        settings.bake_mode = 'SELECT_ACTIVE'
+        layout = mock.MagicMock()
+        BAKE_PT_BakePanel.draw_saves(None, bpy.context, layout, manager, settings)
+        icons = bpy.types.UILayout.bl_rna.functions["label"].parameters["icon"].enum_items.keys()
+        used = {call.kwargs["icon"] for call in layout.mock_calls if "icon" in call.kwargs}
+        self.assertIn("DISK_DRIVE", used)
+        self.assertFalse(used.difference(icons), used.difference(icons))
+
     def test_ui_message_consistency(self):
         """Ensure all expected system feedback strings exist."""
         expected_keys = [

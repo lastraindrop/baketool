@@ -132,7 +132,8 @@ blender -b --factory-startup --python automation/cli_runner.py -- --suite produc
 ## 3.1 持续集成与发布（`.github/workflows/`）
 
 - `test.yml`：推送和 PR 触发多版本测试、验证与静态检查。
-- `release.yml`：推送 `v*` 标签或手动指定已有发布标签时，按标签检出并核对 manifest 版本，构建 ZIP、运行 `extension validate`、测试解压包。上传前需要已有对应的 GitHub Release；如尚未创建，请在创建后手动指定该标签重跑。
+- `release.yml`：推送 `v*` 标签或手动指定标签时，核对 manifest、构建并验证解压包，创建或更新对应草稿；已公开的附件不会覆盖。手动留空标签仅构建验证。
+- `platform-check.yml`：手动触发，Ubuntu x64 和 macOS ARM64 共用同一 ZIP，校验、安装、重启并测试 Blender 5.3.1。
 
 `summarize_cli_result()` 会拒绝全跳过报告。正式发布的解压包还要求零跳过；人工检查见 `docs/RELEASE_CHECKLIST.md`。
 

@@ -1,6 +1,7 @@
 """Core bake engine: context, execution, pass orchestration, and model export."""
 import bpy
 import logging
+import tempfile
 import time
 import numpy as np
 from contextlib import ExitStack
@@ -185,25 +186,36 @@ class BakePostProcessor:
             links.new(n_img.outputs[0], n_denoise.inputs[0])
             links.new(n_denoise.outputs[0], n_comp.inputs[0])
 
-
-            n_viewer = nodes.new("CompositorNodeViewer")
-            links.new(n_denoise.outputs[0], n_viewer.inputs[0])
-
             if tmp_scene.camera is None:
                 cam_data = bpy.data.cameras.new(SYSTEM_NAMES["DENOISE_CAMERA"])
                 cam_obj = bpy.data.objects.new(SYSTEM_NAMES["DENOISE_CAMERA"], cam_data)
                 tmp_scene.collection.objects.link(cam_obj)
                 tmp_scene.camera = cam_obj
 
-            # 3. Execute "render" to process pixels
-            # Safety: use provided context override
-            with context.temp_override(scene=tmp_scene):
-                if "FINISHED" not in bpy.ops.render.render(scene=tmp_scene.name):
-                    raise RuntimeError("Denoise render cancelled.")
-            viewer_img = next((i for i in bpy.data.images if i.type == "COMPOSITING"), None)
-            if not viewer_img or tuple(viewer_img.size) != tuple(image.size):
-                raise RuntimeError("Missing or incompatible compositor viewer image.")
-            image.pixels.foreach_set(get_image_pixels_as_numpy(viewer_img).ravel())
+            # Blender 5.3 can leave Viewer Node at its initial 256², even after
+            # FINISHED. Read only this render, never a stale global viewer.
+            fmt = tmp_scene.render.image_settings
+            srgb_bytes = not image.is_float and image.colorspace_settings.name == "sRGB"
+            fmt.file_format = "PNG" if srgb_bytes else "OPEN_EXR"
+            fmt.color_mode = "RGBA"
+            fmt.color_depth = "8" if srgb_bytes else "32"
+            if srgb_bytes:
+                tmp_scene.view_settings.view_transform = "Standard"
+                tmp_scene.render.dither_intensity = 0
+            with tempfile.TemporaryDirectory(prefix="bt-denoise-") as directory:
+                path = Path(directory) / ("result.png" if srgb_bytes else "result.exr")
+                tmp_scene.render.filepath = str(path)
+                with context.temp_override(scene=tmp_scene):
+                    if "FINISHED" not in bpy.ops.render.render(scene=tmp_scene.name, write_still=True):
+                        raise RuntimeError("Denoise render cancelled.")
+                result = bpy.data.images.load(str(path), check_existing=False)
+                try:
+                    if tuple(result.size) != tuple(image.size):
+                        raise RuntimeError("Incompatible denoise render size.")
+                    pixels = get_image_pixels_as_numpy(result)
+                finally:
+                    bpy.data.images.remove(result)
+            image.pixels.foreach_set(pixels.ravel())
             image.update()
 
         finally:

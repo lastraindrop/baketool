@@ -1,9 +1,26 @@
 # BakeNexus 用户手册
 
-本文档面向插件实际使用者。
+[下载两页图解入门](https://github.com/lastraindrop/baketool/releases/download/v1.0.2/QuickStart-ZH.pdf) · [第一次烘焙](#第一次烘焙)
+
+### 第一次烘焙
+
+![Blender 5.3.1 实际烘焙的三张贴图：基础色、粗糙度、法线](https://raw.githubusercontent.com/lastraindrop/baketool/v1.0.2/docs/assets/pbr.png)
+
+图中是同一个带噪波纹理和凹凸节点的平面。先在工程副本上选择一个有 UV 和 Principled BSDF 材质的网格，在 3D 视图按 `N` 打开 `Baking`。
+
+1. 点 `JOB MANAGER` 右侧的 `+` 新建作业。展开 `SETUP & TARGETS`，选择 `Single Object Bake`、512 × 512、CPU。点 `Bake Objects` 旁的 `+`，检查列表里的对象名。
+2. 点顶部材质球图标 `One-Click PBR Setup`。它保留原有勾选；请在 `BAKE CHANNELS` 中取消多余通道。
+3. 在 `OUTPUT & EXPORT` 关闭 `Auto-Apply` 和 `Denoise`，打开 `To Disk`，选一个可写的空文件夹和 PNG。点击 `START BAKE PIPELINE`。
+4. 在图像编辑器和输出目录核对三张图。重新连接时基础色通常使用 sRGB，粗糙度和法线使用 Non-Color，切线法线通过 Normal Map 节点接入。平面没有凹凸细节时，法线图接近均匀的蓝紫色是正常现象。
+
+前台降噪会更新 `Render Result`，并在系统临时目录读写 PNG 或 EXR。先保存仍需保留的渲染结果并预留磁盘空间。法线、金属度等数据贴图建议关闭降噪。
+
+**设备选择**：结果中的“指定设备”记录作业设置。即便首选项能列出显卡，驱动不兼容时 Cycles 仍可能回退到 CPU。核实时用 `--debug-cycles` 启动 Blender，查看 `Path tracing on:` 一行。遇到驱动错误时先用 CPU 做小图测试。
+
+**混合材质**：当 Material Output 的 Surface 直接连接 Mix Shader 时，插件无法自动拆出唯一的基础色或粗糙度。出现 `Unsupported Surface shader` 时，法线等其他通道仍可能已保存。请核对错误日志和文件清单；可在材质副本上明确需要的输入，用节点烘焙单独输出，或在一个 Principled BSDF 的输入端混合颜色和数值。
 
 > [!WARNING]
-> **风险提示**：BakeNexus 是一款高度依赖 AI 辅助生成的实验性工具，目前由单人维护，且**严重缺乏真实生产环境的压力测试**。请阅读本手册第 12 节了解详细限制。
+> 正式版 1.0.2 要求 Blender 4.2 或更新版本。请备份工程，使用独立输出目录，避免覆盖同名文件。使用限制见第 12 节。
 
 ## 1. 插件定位与适用范围
 
@@ -24,7 +41,7 @@ BakeNexus 的目标是把 Blender 中贴图烘焙里最容易反复出错、最�
 
 ### 2.1 安装
 
-Blender 4.2 及以上：打开 `Edit > Preferences > Add-ons`，在右上角菜单选择 `Install from Disk...`，选中 `baketool-1.0.1.zip` 并确认启用 BakeNexus。源码安装请保持目录名为 `baketool`，避免同时启用两个副本。
+Blender 4.2 及以上：打开 `Edit > Preferences > Add-ons`，在右上角菜单选择 `Install from Disk...`，选中 `baketool-1.0.2.zip` 并确认启用 BakeNexus。源码安装请保持目录名为 `baketool`，避免同时启用两个副本。
 
 ### 2.2 界面位置
 
@@ -420,26 +437,25 @@ blender -b scene.blend --python-exit-code 1 -P automation/headless_bake.py -- --
 - 若操作被取消，先查看状态栏反馈；BakeNexus 会对未选择 Job、未选择结果或结果缺少图像等常见前置条件给出明确提示，而不是静默执行。
 
 ## 12. 已知限制与实战风险 (Critical Limitations)
-由于本项目目前由 **单人维护** 且深度使用了 **vibecode (AI) 开发流**，用户在使用时必须知晓以下边界：
-1. **测试不等于实战**：184 项自动化测试主要覆盖标准几何体和基本 PBR 材质。复杂几何节点、深层 Shader 组和大规模场景仍需用项目副本验证。
-2. **UI 刷新延迟**：在某些 Blender 4.5/5.0 的预发布版本中，动态列表的刷新可能存在延迟。
-3. **导出 Addon 依赖**：联动导出功能极度依赖第三方 FBX/GLB 插件的稳定性。如果这些内置 Addon 发生变化，BakeNexus 的导出链可能断裂。
+以下限制适用于 1.0.2：
+1. **测试不等于实战**：187 项后台自动化测试主要覆盖标准几何体和基本 PBR 材质。复杂几何节点、深层 Shader 组和大规模场景仍需用项目副本验证。
+2. **设备**：本次 5.3.1 验证中旧驱动触发 CPU 回退，未验证该版本的 GPU 输出。
+3. **导出**：使用 Blender 自带的导出器。请在目标软件核对贴图路径和材质外观。
 4. **性能瓶颈**：针对海量物体的批处理，目前尚未进行内存极限压力测试。
 5. **首发组合限制**：单网格可直接烘焙和保存多个 UDIM tile。不支持多对象 UDIM，也不支持对多 tile 打包、生成自定义贴图、PBR 转换或降噪。组合对象、UDIM、拆材质及动画烘焙不同时执行模型应用或导出；关闭这些选项后仍可单独烘焙贴图。
 6. **中断不续跑**：烘焙中断后从头重新运行所需作业。插件只记录当前 Blender 进程的诊断，不根据旧队列索引自动续跑，也不认领其他实例的记录。
 
-**最终建议**：BakeNexus 目前是您的“第二选择”。在关键项目的最后交付阶段，请务必预留手动烘焙的时间作为兜底。
+4K 三通道已在简单网格上验证。完整 8K 烘焙因测试机内存保护提前停止，建议先用小图核对结果。
 
 ## 13. Blender 5.0 兼容性特别说明
-BakeNexus 已全面适配 Blender 5.0+，但由于 B5.0 引擎底层（尤其是合成器）发生了重大架构调整，请注意以下差异：
+Blender 5.x 的合成器接口有变化，请注意以下差异：
 - **合成器节点映射**：B5.0 移除了传统的 `CompositorNodeComposite`。BakeNexus 会自动将输出重定向至 `NodeGroupOutput`。在查看合成树时，请确认已启用 `Use Nodes`。
 - **降噪管线**：B5.0 的降噪节点参数略有不同。插件会自动处理版本差异，但在极端分辨率下，B5.0 的显存占用可能高于旧版本，建议开启 `GPU` 降噪前确认显存充足。
-- **后台模式降噪**：在 `blender -b` 后台会话中（包括 headless CLI 与 Run Safety Audit），降噪会被显式跳过并写入警告日志——后台没有可靠的合成器/Viewer 回读管线，静默假装处理只会产出与原图相同的假结果。交互式会话中降噪功能不受影响。
+- **后台模式降噪**：`headless_bake.py` 会拒绝开启降噪的作业，请先关闭。需要降噪时使用前台窗口。
 - **渲染设置透传**：B5.0 引入了更多的实时合成选项。BakeNexus 在烘焙时会临时关闭冲突的实时预览项，并在完成后恢复。
 
 ---
 
-## 结论
+## 问题反馈
 
-
-BakeNexus 的价值在于利用 AI 赋能个体开发者实现高效的工具开发模型。只要您保持**谨慎乐观**的态度并遵循**场景备份**的原则，它将成为您探索 Blender 烘焙自动化的一柄利刃。但请记住，它依然是一件“半成品”。
+请在 [GitHub Issues](https://github.com/lastraindrop/baketool/issues) 提供 Blender 与插件版本、系统、设备、最小复现步骤及已脱敏日志。

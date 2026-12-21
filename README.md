@@ -1,24 +1,26 @@
 # BakeNexus
 
-BakeNexus 是一个面向 Blender 的专业贴图烘焙插件套件。
-/BakeNexus is a professional texture baking suite for Blender.
+BakeNexus 将 Blender 的对象选择、通道烘焙和贴图输出组织成可复用的作业。
 
-> [!CAUTION]
-> **严正申明与风险公示 (Project Disclaimer)**
->
-> 1. **开发背景 (Development Context)**: 本项目由 **lastraindrop** 利用业余时间维护，开发过程中大量使用 AI 辅助。/Maintained by **lastraindrop** in spare time with extensive AI assistance.
->
-> 2. **稳定性状态 (Stability Status)**: BakeNexus 尚处于**早期验证阶段 (Experimental Prototype)**。它在"实验室环境"下表现良好，但严重缺乏大规模用户实战验证。/BakeNexus is in **early verification stage**. It performs well in lab environment but lacks large-scale production validation.
->
-> 3. **核心警告 (Core Warning)**: **极有可能出现"测试全过，实战报错"的情况**。它目前还远远达不到工业级的稳定性。/**"All tests pass, production fails" is very likely.** It is far from production-grade stability.
->
-> 4. **使用建议 (Usage Recommendation)**: **在将其应用于正式生产前，请务必对 .blend 场景进行手工备份。** 开发者不承担因插件故障导致的任何数据丢失责任。/**Backup your .blend scenes before production use.** Developer assumes no liability for data loss.
+Build reusable jobs for texture baking, channel packing and export in Blender.
+
+[中文图解入门 PDF](docs/QuickStart-ZH.pdf) · [用户手册](docs/USER_MANUAL.md) · [更新日志](CHANGELOG.md)
+
+![同一程序材质烘焙出的基础色、粗糙度和切线法线](docs/assets/pbr.png)
+
+Blender 5.3.1 · Cycles CPU · 512 × 512 · One-Click PBR
+
+**[正式版 v1.0.2 / Download](https://github.com/lastraindrop/baketool/releases/tag/v1.0.2)** · [发布说明 / Release notes](docs/RELEASE_NOTES.md) · [验证记录](docs/RELEASE_AUDIT_2026-12-21.md)
+
+> [!IMPORTANT]
+> 先备份工程，在空目录试烘。重复输出可能替换同名文件。Back up your scene and test in an empty folder; existing outputs may be replaced.
+> 由 lastraindrop 维护，使用 AI 辅助开发。Maintained by lastraindrop with AI assistance.
 
 ---
 
 ## 当前定位 /Current Position
 
-- 面向 Blender 4.2+ Extensions 的专业贴图烘焙工具；源码兼容验证覆盖 Blender 3.3+/A texture baking tool for Blender 4.2+ Extensions; source-level validation covers Blender 3.3+
+- 扩展安装要求 Blender 4.2+；旧版仅做源码测试。The extension requires Blender 4.2+; older versions receive source checks only.
 - 支持单对象、Selected-to-Active、UDIM 等多种模式/Supports Single Object, Selected-to-Active, UDIM and more
 - 内置批量作业、非破坏式流程和自动化验证/Built-in batch jobs, non-destructive workflow and automation
 
@@ -39,17 +41,17 @@ BakeNexus 是一个面向 Blender 的专业贴图烘焙插件套件。
 
 | Item | Value |
 |------|-------|
-| 插件版本 /Plugin Version | `1.0.1` |
+| 插件版本 /Plugin Version | `1.0.2` |
 | Manifest | `blender_manifest.toml` (Extensions) |
 | 正式扩展最低版本 /Extension Min Version | Blender 4.2.0+ |
-| 本轮扩展包测试 /Extension tests | 4.2.14, 4.5.3, 5.0.1（各 184/184） |
+| 本轮扩展包测试 /Extension tests | Windows x64 · 4.2.23, 4.5.18, 5.0.1, 5.1.2, 5.2.6, 5.3.1 |
 | 源码兼容验证 /Legacy source checks | 3.3.21, 3.6.23 |
 
 ## 安装 /Installation
 
 ### 从发布包安装 /From Release Package
 
-1. 下载发布 ZIP /Download release ZIP
+1. 下载 [baketool-1.0.2.zip](https://github.com/lastraindrop/baketool/releases/download/v1.0.2/baketool-1.0.2.zip)，无需解压。Choose the release asset under Assets. GitHub’s source archives are for development.
 2. Blender 4.2+: `Edit > Preferences > Add-ons` → 右上角菜单 /Top-right menu → `Install from Disk...`
 3. 选择 ZIP /Select ZIP → `Install from Disk`
 4. 启用 BakeNexus /Enable BakeNexus
@@ -71,7 +73,7 @@ BakeNexus 是一个面向 Blender 的专业贴图烘焙插件套件。
 7. START BAKE PIPELINE
 8. 在图像编辑器中检查结果/Check results in Image Editor
 
-如需快速 PBR 贴图，使用 `One-Click PBR`（启用 Base Color/Roughness/Normal）。/For quick PBR, use `One-Click PBR`.
+新建作业后，点顶部材质球图标 `One-Click PBR Setup` 追加基础色、粗糙度和法线。要写出文件，请打开 `To Disk`，先用空目录试烘；同名输出可能被替换。/Use the material icon to add Base Color, Roughness and Normal. Enable `To Disk` and choose an empty directory to avoid overwrites.
 
 ## 典型工作流 /Typical Workflows
 

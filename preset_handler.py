@@ -185,7 +185,10 @@ class PropertyIO:
         if not data or not prop_group:
             return
 
-        valid_keys = set(p.identifier for p in prop_group.bl_rna.properties)
+        # Blender 5.3 lists the inherited read-only PropertyGroup.name first.
+        # Resolve overrides in declaration order, just like to_dict above.
+        properties = {p.identifier: p for p in prop_group.bl_rna.properties}
+        valid_keys = properties.keys()
         processed_data = data.copy()
         deferred_pack = {}
         setting = processed_data.get("setting")
@@ -214,7 +217,7 @@ class PropertyIO:
             if key == "custom_bake_channels":
                 return 2
             return int(key in valid_keys and isinstance(
-                prop_group.bl_rna.properties[key], bpy.types.CollectionProperty
+                properties[key], bpy.types.CollectionProperty
             ))
 
         items.sort(key=assignment_order)
@@ -226,7 +229,7 @@ class PropertyIO:
             if key in self.exclude_props:
                 continue
 
-            prop_def = prop_group.bl_rna.properties[key]
+            prop_def = properties[key]
 
             try:
                 if isinstance(prop_def, bpy.types.CollectionProperty):

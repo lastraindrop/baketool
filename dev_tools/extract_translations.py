@@ -330,7 +330,7 @@ def build_translation_payload(strings, locales):
     return {
         "header": {
             "author": "lastraindrop",
-            "version": "1.0.1",
+            "version": "1.0.2",
             "description": "BakeNexus extracted translations",
         },
         "data": {text: build_translation_entry(text, {}, locales) for text in strings},
@@ -414,7 +414,7 @@ def sync_translation_payload(
     payload = {
         "header": {
             "author": existing_payload.get("header", {}).get("author", "lastraindrop"),
-            "version": existing_payload.get("header", {}).get("version", "1.0.1"),
+            "version": existing_payload.get("header", {}).get("version", "1.0.2"),
             "description": "BakeNexus translations",
         },
         "data": merged_data,

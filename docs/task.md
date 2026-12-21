@@ -1,5 +1,15 @@
 # BakeNexus 任务看板 / Task Board
 
+## [v1.0.2] 正式版交接（2026-12-21）
+
+- [x] 修复前台降噪、5.3 预设名称、中文预设库及输出面板；回归套件共 187 项。
+- [x] 扩展要求 Blender 4.2+，旧版仅验证源码。正式 ZIP 只收录文本，图解 PDF 独立分发。
+- 发布基准：[版本说明](RELEASE_NOTES.md) · [校验值及复验范围](RELEASE_AUDIT_2026-12-21.md) · [GitHub Actions](https://github.com/lastraindrop/baketool/actions)。
+- [ ] 优先补验新版驱动下的 5.3.1 CUDA、充足内存下的完整 8K 和生产工程长时间批处理。
+- [ ] Blender Extensions 平台提交需维护者确认账号、授权和条款，审核状态独立于 GitHub Release。
+
+下方旧版数据按当时的测试和打包条件保留。后续功能见 v1.1.x。
+
 ## [v1.0.1] 整改收尾（2026-12-12）
 
 - [x] 完成数据保护、输出正确性、兼容性与交互性能整改，新增 11 项回归测试。

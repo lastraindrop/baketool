@@ -78,6 +78,15 @@ def _find_item_by_identifier(items, identifier):
     return None
 
 
+# Blender borrows the strings returned by dynamic EnumProperty callbacks.
+# Keep a strong reference until unregister, including across UI redraws.
+_enum_strings = {}
+
+
+def _enum_text(value):
+    return _enum_strings.setdefault(value, value)
+
+
 def get_channel_source_items(self, context):
     """Safely retrieve available channels for custom source selection."""
     owner = getattr(getattr(self, "id_data", None), "BakeJobs", None)
@@ -101,7 +110,7 @@ def get_channel_source_items(self, context):
         for i, c in enumerate(setting.channels):
             if c.enabled or i + 1 in saved_values:
                 items.append(
-                    (c.id, c.name, f"Use {c.name} result as source", "NONE", i + 1)
+                    (_enum_text(c.id), _enum_text(c.name), _enum_text(f"Use {c.name} result as source"), "NONE", i + 1)
                 )
 
         base_len = len(setting.channels) + 1
@@ -113,9 +122,9 @@ def get_channel_source_items(self, context):
             identifier = f"BT_CUSTOM_{c.name}"
             items.append(
                 (
-                    identifier,
-                    c.name,
-                    f"Use {c.name} (Custom) as source",
+                    _enum_text(identifier),
+                    _enum_text(c.name),
+                    _enum_text(f"Use {c.name} (Custom) as source"),
                     "NONE",
                     base_len + i,
                 )
@@ -658,7 +667,8 @@ def update_library_preset(self, context):
 
 def get_library_preset_items(self, context):
     """Scan library path and return items with icons for the UI gallery."""
-    items = [("NONE", "No Presets", "Select a folder in preferences", 0)]
+    # Keep the reset value valid even when the first real preset is present.
+    items = [("NONE", "Preset Library", "Select a folder in preferences", "PRESET", 0)]
     if not context:
         return items
 
@@ -675,8 +685,8 @@ def get_library_preset_items(self, context):
     if not prefs or not prefs.preferences.library_path:
         return items
 
-    library_path = Path(prefs.preferences.library_path)
-    if not library_path.exists():
+    library_path = Path(bpy.path.abspath(prefs.preferences.library_path))
+    if not library_path.is_dir():
         return items
 
     from .core import thumbnail_manager
@@ -684,17 +694,13 @@ def get_library_preset_items(self, context):
     # Load matching .png thumbnails (idempotent) so the gallery shows icons
     thumbnail_manager.load_preset_thumbnails(library_path)
 
-    found_items = []
-    # Find all .json files
-    for f in library_path.glob("*.json"):
-        name = f.stem
-        # Icon ID from thumbnail manager (0 if no matching png)
-        icon_id = thumbnail_manager.get_icon_id(name)
-        found_items.append(
-            (str(f.resolve()), name, f"Load {name}", icon_id, len(found_items))
-        )
-
-    return found_items if found_items else items
+    for f in sorted(library_path.glob("*.json")):
+        if not f.is_file():
+            continue
+        name = _enum_text(f.stem)
+        icon_id = thumbnail_manager.get_icon_id(name) or "FILE_TEXT"
+        items.append((_enum_text(str(f.resolve())), name, _enum_text(f"Load {name}"), icon_id, len(items)))
+    return items
 
 
 class BakeJobs(bpy.types.PropertyGroup):
@@ -707,6 +713,7 @@ class BakeJobs(bpy.types.PropertyGroup):
     # Roadmap 2.3: Visual Preset Library
     library_preset: props.EnumProperty(
         name="Library",
+        options={"SKIP_SAVE"},
         items=get_library_preset_items,
         update=update_library_preset,
         description="Visual Preset Gallery",

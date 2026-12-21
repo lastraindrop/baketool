@@ -1,8 +1,8 @@
 bl_info = {
     "name": "BakeNexus",
-    "description": "Professional Texture Baking Pipeline for Blender",
+    "description": "Bake PBR textures, pack channels and export meshes in batches",
     "author": "lastraindrop",
-    "version": (1, 0, 1),
+    "version": (1, 0, 2),
     "blender": (4, 2, 0),
     "location": "View3D > Sidebar > Baking",
     "warning": "BakeNexus: Back up your scenes before production use",
@@ -217,6 +217,7 @@ def unregister():
     finally:
         with registration:
             thumbnail_manager.clear_all_previews()
+        prop_module._enum_strings.clear()
 
 
 if __name__ == "__main__":

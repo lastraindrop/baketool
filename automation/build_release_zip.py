@@ -29,7 +29,6 @@ ROOT_FILES = [
     "translations.py",
     "translations.json",
     "ui.py",
-    "README.md",
     "CHANGELOG.md",
     "LICENSE",
 ]
@@ -45,6 +44,7 @@ RECURSIVE_DIRS = {
 AUTOMATION_FILES = [
     "automation/__init__.py",
     "automation/cli_runner.py",
+    "automation/check_frontend_denoise.py",
     "automation/build_release_zip.py",
     "automation/headless_bake.py",
     "automation/multi_version_test.py",
@@ -52,15 +52,7 @@ AUTOMATION_FILES = [
 
 DOC_FILES = [
     "docs/USER_MANUAL.md",
-    "docs/ROADMAP.md",
-    "docs/RELEASE_CHECKLIST.md",
-    "docs/task.md",
-    "docs/PRE_RELEASE_REVIEW.md",
-    "docs/dev/DEVELOPER_GUIDE.md",
-    "docs/dev/AUTOMATION_REFERENCE.md",
-    "docs/dev/ECOSYSTEM_GUIDE.md",
-    "docs/dev/STANDARDIZATION_GUIDE.md",
-    "docs/dev/TECHNICAL_GUIDE.md",
+    "docs/RELEASE_NOTES.md",
 ]
 
 
@@ -89,7 +81,7 @@ def collect_files(addon_root: Path) -> list[Path]:
     for folder, pattern in RECURSIVE_DIRS.items():
         files.extend(
             path
-            for path in sorted((addon_root / folder).rglob(pattern))
+            for path in sorted((addon_root / folder).rglob(pattern), key=lambda p: p.as_posix())
             if "__pycache__" not in path.parts
         )
 
@@ -108,18 +100,23 @@ def collect_files(addon_root: Path) -> list[Path]:
 def build_zip(addon_root: Path, output_path: Path, addon_dir_name: str | None = None) -> tuple[int, Path]:
     """Build a clean release ZIP containing only runtime files."""
     if addon_dir_name is None:
-        addon_dir_name = addon_root.name
+        addon_dir_name = load_manifest(addon_root)["id"]
     files = collect_files(addon_root)
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     if output_path.exists():
         output_path.unlink()
 
-    with zipfile.ZipFile(output_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+    with zipfile.ZipFile(output_path, "w") as archive:
         for file_path in files:
             relative = file_path.relative_to(addon_root)
             archive_name = Path(addon_dir_name) / relative
-            archive.write(file_path, archive_name.as_posix())
+            # Fixed metadata keeps repeated builds independent of checkout time.
+            entry = zipfile.ZipInfo(archive_name.as_posix())
+            entry.create_system = 3
+            entry.external_attr = 0o100644 << 16
+            # All allowlisted files are text. Avoid OS and zlib differences.
+            archive.writestr(entry, file_path.read_bytes().replace(b"\r\n", b"\n"))
 
     return len(files), output_path
 
@@ -144,7 +141,7 @@ def main() -> int:
 
     try:
         file_count, zip_path = build_zip(
-            addon_root, output_path, addon_dir_name=addon_root.name
+            addon_root, output_path, addon_dir_name=addon_id
         )
     except Exception as exc:
         print(f"Release packaging failed: {exc}", file=sys.stderr)

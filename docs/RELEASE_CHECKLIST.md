@@ -13,6 +13,8 @@
 
 ## 1.1 代码规范与一致性
 
+- 前台降噪必须单独验证。使用独立进程，在包解压目录运行 `blender --factory-startup --python-exit-code 9 -P baketool/automation/check_frontend_denoise.py`，确认退出码为 0 且出现 `FOREGROUND DENOISE PASSED`。该脚本会退出当前测试进程，请勿在工作会话内执行。后台模式会跳过真实降噪。
+
 - 确认无 bare `except:` 子句残留（应已清零）。
 - 确认核心烘焙、数据和资源路径的 `except Exception` 已收紧为具体类型；仅插件注册/注销等顶层隔离边界可保留带日志的广泛捕获，并应有明确理由。
 - 确认注册生命周期使用 `ExitStack`：中途失败会回滚本次已完成步骤。
@@ -143,7 +145,9 @@ blender -b --factory-startup --python-exit-code 1 \
 
 源码目录全绿但解压包有任一项失败时不得放行；两项验证均为硬性门槛。报告中的测试总数以当次实际运行结果为准，不沿用历史数字。
 
-**自动化发布流程**：`.github/workflows/release.yml` 按标签检出，要求标签为 `v<manifest 版本>`。官方校验通过且解压包测试零失败、零错误、零跳过后，上传 ZIP 和 SHA256SUMS.txt 到同名的已有 GitHub Release。若标签先创建，请在创建 Release 后指定该标签手动重跑。只推送 `main` 不会发布附件。
+**自动化发布流程**：`.github/workflows/release.yml` 按 `v<manifest 版本>` 检出。4.2.14 和 5.3.1 校验、解压包测试零失败、零错误、零跳过后，上传 ZIP、QuickStart-ZH.pdf 和 SHA256SUMS.txt 到相应 GitHub Release 草稿，缺少草稿时自动创建。核对提交和下载哈希后人工公开。只推送 `main` 不会发布附件。
+
+**社区平台**：核对 [清单字段](https://docs.blender.org/manual/en/latest/advanced/extensions/getting_started.html)、[标签](https://docs.blender.org/manual/en/latest/advanced/extensions/tags.html) 和 [平台条款](https://extensions.blender.org/terms-of-service/)。安装包仅含可审查源码及文本，避免夹带未确认 CC0 的二进制素材。平台提交、条款确认、审核与 GitHub 发布分别记录。
 
 ## 9. 发布说明
 

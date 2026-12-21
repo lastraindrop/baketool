@@ -14,9 +14,9 @@ Thank you for your interest in contributing to BakeNexus!
 
 ## Development Setup
 
-1. Install Blender (3.3+).
-2. Clone the repository into your Blender scripts/addons folder.
-3. Use the `dev_tools/` for extracting translations or running specific tests.
+1. Install Blender 4.2 or newer. Older versions are for source compatibility checks only.
+2. Clone into a folder named `baketool`. Run `blender -b --factory-startup --python-exit-code 1 -P automation/cli_runner.py -- --suite all` there.
+3. Build with Python 3.11+ using `python automation/build_release_zip.py`. Test the ZIP in an isolated profile; see [release checks](docs/RELEASE_CHECKLIST.md).
 
 ## Code Style
 

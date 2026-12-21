@@ -13,6 +13,7 @@ else:
 logger = logging.getLogger(__name__)
 
 _preview_collections = {}
+_preset_directory = None
 
 def get_preview_collection(name="main"):
     """Get or create a preview collection."""
@@ -45,6 +46,10 @@ def load_preset_thumbnails(directory):
         logger.warning(f"Preset directory does not exist: {directory}")
         return
 
+    global _preset_directory
+    if directory != _preset_directory:
+        clear_preview_collection("presets")
+        _preset_directory = directory
     pcoll = get_preview_collection("presets")
 
     if not _HAS_PREVIEWS:

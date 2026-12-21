@@ -245,20 +245,19 @@ def draw_results(scene: bpy.types.Scene, layout: bpy.types.UILayout, bj: Any) ->
         r.label(text=res.file_size, icon="DISK_DRIVE")
         r.prop(res, "filepath", text="")
 
-        # Row 2: Performance & Quality
-        split = inner.split(factor=0.4)
-        c1 = split.column()
-        c1.label(text=f"{res.res_x} x {res.res_y}", icon="FULLSCREEN_ENTER")
+        # Keep the requested device visible even in a narrow sidebar.
+        row = inner.row(align=True)
+        row.label(text=f"{res.res_x} x {res.res_y}", icon="FULLSCREEN_ENTER")
         dur_str = f"{res.duration:.2f} s" if res.duration is not None else "N/A"
-        c1.label(text=f"{pgettext('Total')}: {dur_str}", icon="TIME")
+        row.label(text=f"{pgettext('Total')}: {dur_str}", icon="TIME")
 
-        c2 = split.column()
-        row = c2.row(align=True)
+        row = inner.row(align=True)
         bake_str = f"{res.bake_time:.2f}s" if res.bake_time is not None else "N/A"
         save_str = f"{res.save_time:.2f}s" if res.save_time is not None else "N/A"
         row.label(text=f"{pgettext('Bake')}: {bake_str}")
         row.label(text=f"{pgettext('Save')}: {save_str}")
-        c2.label(text=f"{res.bake_type} ({res.device})", icon="NODE_COMPOSITING")
+        # Cycles can fall back to CPU even when GPU was selected.
+        inner.label(text=f"{res.bake_type} · {pgettext('Requested')}: {res.device}", icon="NODE_COMPOSITING")
 
     layout.separator()
     box = layout.box()
@@ -560,9 +559,12 @@ class BAKE_PT_BakePanel(bpy.types.Panel):
         col.enabled = not scene.is_baking
         row = col.row(align=True)
         row.scale_y = 1.2
-        row.template_icon_view(bj, "library_preset", show_labels=True)
-
-        sub = row.column(align=True)
+        addon = context.preferences.addons.get(__package__)
+        if addon and addon.preferences.library_path:
+            row.template_icon_view(bj, "library_preset", show_labels=True, scale=2.5)
+        else:
+            row.label(text="Preset Library", icon="PRESET")
+        sub = row.row(align=True)
         sub.operator("baketool.refresh_presets", text="", icon="FILE_REFRESH")
         sub.operator("baketool.one_click_pbr", text="", icon="MATERIAL")
         if s:
@@ -618,7 +620,7 @@ class BAKE_PT_BakePanel(bpy.types.Panel):
             col.prop(scene, "bake_progress", text="", slider=True)
         else:
             if scene.bake_status != "Idle":
-                layout.label(text=scene.bake_status, icon="INFO")
+                layout.label(text=pgettext(scene.bake_status), icon="INFO")
             row = layout.row()
             row.scale_y = 2.0
             row.operator("baketool.execute", text="START BAKE PIPELINE", icon="PLAY")
@@ -788,7 +790,7 @@ class BAKE_PT_BakePanel(bpy.types.Panel):
                 s, "use_packing", text="ORM Packing (R+G+B+A)", icon="NODE_COMPOSITING"
             )
             if s.use_packing:
-                grid = sub.grid_flow(columns=4, align=True)
+                grid = sub.grid_flow(columns=2, row_major=True, align=True)
                 grid.prop(s, "pack_r", text="R")
                 grid.prop(s, "pack_g", text="G")
                 grid.prop(s, "pack_b", text="B")
@@ -825,7 +827,7 @@ class BAKE_PT_BakePanel(bpy.types.Panel):
         # --- Smart Intelligence (always visible) ---
         col.separator()
         sub = col.box()
-        draw_header(sub, "Smart Intelligence", "LIGHTPROBE_CUBEMAP")
+        draw_header(sub, "Smart Intelligence", "OUTLINER_OB_LIGHTPROBE")
 
         row = sub.row(align=True)
         row.prop(s, "auto_cage_mode", text="Cage")

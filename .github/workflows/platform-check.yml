@@ -1,0 +1,91 @@
+name: BakeNexus packaged extension on Linux and macOS
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: |
+          python automation/build_release_zip.py --output candidate.zip
+          sha256sum candidate.zip > candidate.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: platform-candidate
+          path: |
+            candidate.zip
+            candidate.sha256
+
+  verify:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            file: blender-5.3.1-linux-x64.tar.xz
+            digest: 32949925325bb85ee4273ea4c05841aa7abad81c5549c1543409f6824bc182fe
+          - os: macos-15
+            file: blender-5.3.1-macos-arm64.dmg
+            digest: 06033f8b57a87dc29cd93ad0046cb9b8aabfdcc7f03414bf31d652670da7288f
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: platform-candidate
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Verify downloads and locate Blender
+        shell: bash
+        env:
+          FILE: ${{ matrix.file }}
+          DIGEST: ${{ matrix.digest }}
+        run: |
+          shasum -a 256 -c candidate.sha256
+          curl --fail --location --retry 3 "https://download.blender.org/release/Blender5.3/$FILE" -o "$FILE"
+          echo "$DIGEST  $FILE" | shasum -a 256 -c -
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            hdiutil attach "$FILE" -readonly -nobrowse -mountpoint "$RUNNER_TEMP/blender"
+            echo "BIN=$RUNNER_TEMP/blender/Blender.app/Contents/MacOS/Blender" >> "$GITHUB_ENV"
+          else
+            tar -xf "$FILE"
+            echo "BIN=$PWD/blender-5.3.1-linux-x64/blender" >> "$GITHUB_ENV"
+          fi
+      - name: Validate, install, restart and test extracted ZIP
+        shell: bash
+        env:
+          BLENDER_USER_RESOURCES: ${{ runner.temp }}/profile
+          BLENDER_USER_CONFIG: ${{ runner.temp }}/profile/config
+          BLENDER_USER_EXTENSIONS: ${{ runner.temp }}/profile/extensions
+        run: |
+          "$BIN" -b --factory-startup --command extension validate "$PWD/candidate.zip"
+          "$BIN" -b --factory-startup --command extension install-file -r user_default -e "$PWD/candidate.zip"
+          "$BIN" -b --python-exit-code 9 --python-expr 'import bpy, bl_ext.user_default.baketool; assert hasattr(bpy.context.scene, "BakeJobs")'
+          python -m zipfile -e candidate.zip extracted
+          "$BIN" -b --factory-startup --python-exit-code 9 -P extracted/baketool/automation/cli_runner.py -- --suite all --json "$PWD/report.json"
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          result = json.loads(Path("report.json").read_text())
+          print(result["os"], result["blender_version_str"], result["summary"])
+          summary = result["summary"]
+          assert result["blender_version"] == [5, 3, 1]
+          assert summary["total"] == summary["passed"] > 0
+          assert not any(summary[key] for key in ("errors", "failures", "skipped"))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: platform-result-${{ matrix.os }}
+          path: report.json
+          if-no-files-found: error

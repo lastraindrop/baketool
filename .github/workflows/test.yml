@@ -14,7 +14,7 @@ jobs:
       blender: ${{ steps.matrix.outputs.blender }}
     steps:
       - id: matrix
-        run: echo 'blender=["3.3.21","3.4.1","3.5.1","3.6.23","4.0.2","4.1.1","4.2.14","4.3.2","4.4.3","4.5.3","5.0.1","5.1.0"]' >> "$GITHUB_OUTPUT"
+        run: echo 'blender=["3.3.21","3.4.1","3.5.1","3.6.23","4.0.2","4.1.1","4.2.14","4.3.2","4.4.3","4.5.3","5.0.1","5.1.0","5.2.6","5.3.1"]' >> "$GITHUB_OUTPUT"
 
   test:
     needs: versions

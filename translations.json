@@ -1,10 +1,31 @@
 {
     "header": {
         "author": "lastraindrop",
-        "version": "1.0.1",
+        "version": "1.0.2",
         "description": "BakeNexus translations"
     },
     "data": {
+        "Finished": {
+            "en_US": "Finished",
+            "fr_FR": "Terminé",
+            "ja_JP": "完了",
+            "ru_RU": "Завершено",
+            "zh_HANS": "已完成"
+        },
+        "Cancelled": {
+            "en_US": "Cancelled",
+            "fr_FR": "Annulé",
+            "ja_JP": "キャンセル",
+            "ru_RU": "Отменено",
+            "zh_HANS": "已取消"
+        },
+        "Requested": {
+            "en_US": "Requested",
+            "fr_FR": "Demandé",
+            "ja_JP": "指定",
+            "ru_RU": "Выбрано",
+            "zh_HANS": "指定设备"
+        },
         "Animation requires external save": {
             "en_US": "Animation requires external save",
             "fr_FR": "L’animation nécessite un enregistrement externe",
